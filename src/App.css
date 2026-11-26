@@ -3070,3 +3070,370 @@ html[data-theme="light"] .lic-toast {
   color: #1a2230;
   border-color: rgba(19, 93, 168, 0.4);
 }
+
+/* ── Mac App Store: the purchase pages, the trial bar and the alert
+   (app_related/apple/paywall_layout.txt and free_trial_model.txt). Off the Mac
+   the two frame wrappers are display: contents, so nothing changes there. ── */
+
+.mac-frame,
+.buy-page,
+.buy-alert-backdrop {
+  --bw-bg: #050508;
+  --bw-text: #f0f0f0;
+  --bw-dim: rgba(240, 240, 240, 0.62);
+  --bw-accent: #1e90ff;
+  --bw-accent-text: #6db3ff;
+  --bw-accent-h: #3a9cff;
+  --bw-accent-soft: rgba(30, 144, 255, 0.12);
+  --bw-tick-bg: rgba(30, 144, 255, 0.16);
+  --bw-shadow: rgba(30, 144, 255, 0.35);
+  --bw-border: rgba(255, 255, 255, 0.08);
+  --bw-border-strong: rgba(255, 255, 255, 0.16);
+  --bw-surface: #0e0e16;
+  --bw-surface2: rgba(255, 255, 255, 0.08);
+  --bw-danger: #ff6b8a;
+}
+
+html[data-theme="light"] .mac-frame,
+html[data-theme="light"] .buy-page,
+html[data-theme="light"] .buy-alert-backdrop {
+  --bw-bg: #f7f8fb;
+  --bw-text: #151922;
+  --bw-dim: rgba(21, 25, 34, 0.62);
+  --bw-accent: #135da8;
+  --bw-accent-text: #135da8;
+  --bw-accent-h: #0f4c8a;
+  --bw-accent-soft: rgba(19, 93, 168, 0.1);
+  --bw-tick-bg: rgba(19, 93, 168, 0.14);
+  --bw-shadow: rgba(19, 93, 168, 0.3);
+  --bw-border: rgba(21, 25, 34, 0.08);
+  --bw-border-strong: rgba(21, 25, 34, 0.16);
+  --bw-surface: #ffffff;
+  --bw-surface2: rgba(21, 25, 34, 0.06);
+  --bw-danger: #c52669;
+}
+
+.mac-frame,
+.mac-frame-body { display: contents; }
+.mac-frame.on {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.mac-frame.on .mac-frame-body {
+  display: block;
+  flex: 1 1 0;
+  min-height: 0;
+  position: relative;
+}
+/* With the bar up, the app's own fixed parts (the info button, its popup)
+   sit in the area under the bar instead of on top of it. */
+.mac-frame.has-bar .mac-frame-body { transform: translateZ(0); }
+
+/* The one place to buy while the app is open: text left, the button right at
+   its label's width. */
+.trial-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 42px;
+  padding: 0 12px 0 16px;
+  background: var(--bw-surface);
+  border-bottom: 1px solid var(--bw-border-strong);
+  font-size: 13px;
+  color: var(--bw-dim);
+}
+.trial-bar-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trial-bar-btn {
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 6px;
+  background: var(--bw-accent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: default;
+}
+.trial-bar-btn:hover:not(:disabled) { background: var(--bw-accent-h); }
+.trial-bar-btn:disabled { opacity: 0.6; }
+
+.buy-page {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  color: var(--bw-text);
+  background:
+    radial-gradient(120% 55% at 50% 0%, var(--bw-accent-soft), transparent 70%),
+    var(--bw-bg);
+  animation: buy-page-in 0.2s ease;
+}
+@keyframes buy-page-in { from { opacity: 0; } to { opacity: 1; } }
+.buy-page-close {
+  width: 44px;
+  height: 44px;
+  border: none;
+  border-radius: 22px;
+  background: none;
+  color: var(--bw-dim);
+  font-size: 18px;
+}
+.buy-page-icon {
+  align-self: center;
+  width: 88px;
+  height: 88px;
+  border-radius: 26px;
+  background: var(--bw-accent);
+  box-shadow: 0 10px 30px var(--bw-shadow);
+}
+.buy-page-icon svg { display: block; width: 100%; height: 100%; }
+.buy-page-title {
+  margin: 4px 0 0;
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.2;
+  text-align: center;
+  text-wrap: balance;
+  color: var(--bw-text);
+}
+.buy-page-line {
+  margin: -6px 0 0;
+  font-size: 15px;
+  line-height: 1.45;
+  text-align: center;
+  text-wrap: balance;
+  color: var(--bw-dim);
+}
+/* The amount billed: the first pricing element and the largest text on the
+   page (App Review 3.1.2(c)). */
+.buy-page-price {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 16px 18px;
+  border: 2px solid var(--bw-accent);
+  border-radius: 16px;
+  background: var(--bw-accent-soft);
+  text-align: center;
+}
+.buy-page-plan {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--bw-accent-text);
+}
+.buy-page-price strong { font-size: 30px; font-weight: 700; line-height: 1.1; color: var(--bw-text); }
+.buy-page-paid { font-size: 13px; color: var(--bw-dim); }
+.buy-page-steps { list-style: none; margin: 2px 0 0; padding: 0; }
+.buy-page-steps li { position: relative; padding: 0 0 10px 30px; }
+.buy-page-steps li:last-child { padding-bottom: 0; }
+.buy-page-steps li::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 4px;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--bw-accent);
+  border-radius: 50%;
+  background: var(--bw-bg);
+  box-sizing: border-box;
+}
+.buy-page-steps li:first-child::before { background: var(--bw-accent); }
+.buy-page-steps li::after {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: 20px;
+  bottom: 2px;
+  width: 2px;
+  background: var(--bw-border-strong);
+}
+.buy-page-steps li:last-child::after { display: none; }
+.buy-page-steps strong { display: block; font-size: 15px; font-weight: 600; color: var(--bw-text); }
+.buy-page-steps span { display: block; font-size: 14px; line-height: 1.4; color: var(--bw-dim); }
+.buy-page-benefits {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--bw-border);
+  border-radius: 16px;
+  background: var(--bw-surface);
+  overflow: hidden;
+}
+.buy-page-benefits li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  font-size: 14.5px;
+  color: var(--bw-text);
+  white-space: nowrap;
+}
+.buy-page-benefits li + li { border-top: 1px solid var(--bw-border); }
+.buy-page-tick {
+  flex: 0 0 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--bw-tick-bg);
+  color: var(--bw-accent-text);
+  font-size: 13px;
+  font-weight: 700;
+}
+.buy-page-msg {
+  margin: 0 0 8px;
+  min-height: 20px;
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: center;
+  color: var(--bw-danger);
+}
+.buy-page-msg.note { color: var(--bw-dim); }
+.buy-page-main {
+  width: 100%;
+  height: 52px;
+  border: none;
+  border-radius: 26px;
+  background: var(--bw-accent);
+  box-shadow: 0 8px 24px var(--bw-shadow);
+  color: #fff;
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 700;
+}
+.buy-page-main:disabled { opacity: 0.6; }
+.buy-page-small { margin: 8px 0 0; font-size: 12.5px; text-align: center; color: var(--bw-dim); }
+.buy-page-restore {
+  height: 44px;
+  margin-top: 2px;
+  border: none;
+  background: none;
+  color: var(--bw-dim);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+}
+.buy-page-restore:disabled { opacity: 0.5; }
+
+/* The Mac: two columns side by side, centred in the window, scrolling only
+   when the window is smaller than the page. */
+.buy-page.mac { overflow-y: auto; }
+.buy-mac {
+  margin: auto;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 380px));
+  align-items: center;
+  gap: 56px;
+  width: 100%;
+  max-width: 920px;
+  padding: 48px 40px;
+  box-sizing: border-box;
+  justify-content: center;
+}
+.buy-mac-left,
+.buy-mac-right { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.buy-mac-left { align-items: center; text-align: center; }
+.buy-mac-left .buy-page-benefits { align-self: stretch; margin-top: 8px; text-align: left; }
+/* The message hangs just under the right column, out of the flow, so it
+   never moves the button. */
+.buy-mac-right { position: relative; }
+.buy-mac-right .buy-page-msg {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  min-height: 0;
+  margin: 8px 0 0;
+}
+.buy-mac-right .buy-page-small { margin: -4px 0 0; }
+.buy-mac-right .buy-page-restore { margin-top: -6px; }
+.buy-page.mac .buy-page-close {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+/* A Mac keeps the arrow pointer, with hover colours. */
+.buy-page.mac button { cursor: default; }
+.buy-page.mac .buy-page-close:hover { background: var(--bw-surface2); color: var(--bw-text); }
+.buy-page.mac .buy-page-main:hover:not(:disabled) { background: var(--bw-accent-h); }
+.buy-page.mac .buy-page-restore:hover:not(:disabled) { color: var(--bw-text); }
+@media (max-width: 800px) {
+  .buy-mac { gap: 28px; padding-left: 24px; padding-right: 24px; }
+  .buy-page.mac .buy-page-benefits li { gap: 10px; padding: 10px 12px; font-size: 13.5px; }
+}
+@media (max-height: 600px) {
+  .buy-mac { padding-top: 36px; padding-bottom: 16px; }
+}
+
+/* The Remote subscription page: the two plans as price boxes, the picked one
+   outlined; the same size side by side in height and width. */
+.buy-page-plans { display: flex; flex-direction: column; gap: 10px; }
+.buy-page-plan-option {
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  border-color: var(--bw-border-strong);
+  background: transparent;
+}
+.buy-page-plan-option.selected {
+  border-color: var(--bw-accent);
+  background: var(--bw-accent-soft);
+}
+.buy-page.mac .buy-page-plan-option:hover:not(:disabled):not(.selected) { border-color: var(--bw-accent-text); }
+.buy-page-links {
+  margin: -4px 0 0;
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--bw-dim);
+}
+.buy-page-links a { color: var(--bw-dim); text-decoration: underline; cursor: default; }
+.buy-page-links a:hover { color: var(--bw-text); }
+
+/* The answer to a Restore or Buy pressed where there is no message line. */
+.buy-alert-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.5);
+}
+.buy-alert {
+  width: min(340px, calc(100vw - 40px));
+  padding: 20px;
+  border: 1px solid var(--bw-border-strong);
+  border-radius: 12px;
+  background: var(--bw-surface);
+  color: var(--bw-text);
+  text-align: center;
+}
+.buy-alert-text { margin: 0 0 16px; font-size: 14px; line-height: 1.5; }
+.buy-alert-ok {
+  min-width: 88px;
+  height: 32px;
+  padding: 0 16px;
+  border: none;
+  border-radius: 6px;
+  background: var(--bw-accent);
+  color: #fff;
+  font-weight: 600;
+  cursor: default;
+}
+.buy-alert-ok:hover { background: var(--bw-accent-h); }

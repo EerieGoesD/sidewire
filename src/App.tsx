@@ -1,4 +1,5 @@
 import { Component, useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { ErrorInfo, ReactNode, MouseEvent } from "react";
 import {
   Bookmark,
@@ -33,9 +34,9 @@ import { writeFile } from "@tauri-apps/plugin-fs";
 import { save } from "@tauri-apps/plugin-dialog";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { platform } from "@tauri-apps/plugin-os";
-import { getProducts, getProductStatus, purchase, acknowledgePurchase } from "@choochmeque/tauri-plugin-iap-api";
-import { LicenseOverlay, useLicense } from "./License";
-import type { License } from "./License";
+import { getProducts, getProductStatus, purchase, acknowledgePurchase, restorePurchases } from "@choochmeque/tauri-plugin-iap-api";
+import { LicenseOverlay, useLicense, useAppleLicense, AppleBuyPage, AppleTrialBar, AppleLicenseAlert, SideWireMark, IS_MAC, APPLE_STORE_UNREACHABLE } from "./License";
+import type { License, AppleLicense } from "./License";
 import "./App.css";
 
 type LinkMessage = {
@@ -113,7 +114,8 @@ const RELAY_URL = "wss://sidewire-relay.eeriegoesd.workers.dev"; // relay-worker
 // Hosting a Remote room requires a subscription on the gated stores.
 // Android (Play): one subscription product with a monthly AND a yearly base plan.
 // Windows (Microsoft Store): two separate add-ons (monthly + yearly).
-// macOS/Linux: Remote stays free.
+// macOS (App Store): two auto-renewable subscriptions in one group.
+// Linux: Remote stays free.
 const REMOTE_PRODUCT_ID = "sidewire_remote_monthly";
 // Windows (Microsoft Store): the IAP plugin looks up add-ons by their 12-char
 // Store ID (Partner Center), NOT the product id. Android uses REMOTE_PRODUCT_ID
@@ -122,6 +124,12 @@ const REMOTE_PRODUCT_ID = "sidewire_remote_monthly";
 const PLAY_MANAGE_SUB_URL = `https://play.google.com/store/account/subscriptions?sku=${REMOTE_PRODUCT_ID}&package=com.eeriegoesd.sidewire`;
 const WIN_MONTHLY_STORE_ID = "9NS8CXVWHH7X";
 const WIN_YEARLY_STORE_ID = "9P5JH1TM2CPR";
+// macOS (App Store Connect): MUST match the subscription product IDs exactly.
+const MAC_MONTHLY_ID = "com.eeriegoesd.sidewire.remote.monthly";
+const MAC_YEARLY_ID = "com.eeriegoesd.sidewire.remote.yearly";
+// Apple's standard licence (Terms of Use), linked on the Mac subscription page.
+const APPLE_EULA_URL = "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/";
+const PRIVACY_URL = "https://eeriegoesd.com/privacy/sidewire/";
 // Shown instantly on the yearly button so the "% off" badge does not pop in after
 // the store's live prices load; recomputed from the real prices once they arrive.
 const FALLBACK_DISCOUNT_PCT = Math.round((1 - 19.99 / (2.99 * 12)) * 100);
@@ -184,7 +192,21 @@ function App() {
   }, [theme]);
   function toggleTheme() { setTheme(c => { const n = c === "dark" ? "light" : "dark"; localStorage.setItem(THEME_STORAGE_KEY, n); return n; }); }
   const lic = useLicense();
-  return <ErrorBoundary><RoomApp theme={theme} onToggleTheme={toggleTheme} lic={lic} /><LicenseOverlay lic={lic} /></ErrorBoundary>;
+  const apple = useAppleLicense();
+  return (
+    <ErrorBoundary>
+      {/* Mac App Store, until bought: the trial bar sits above the app. The two
+          wrappers are always there (display: contents off the Mac) so the app
+          is never rebuilt when the bar comes or goes. */}
+      <div className={`mac-frame${apple.storeBuild ? " on" : ""}${apple.barShown ? " has-bar" : ""}`}>
+        <AppleTrialBar lic={apple} />
+        <div className="mac-frame-body"><RoomApp theme={theme} onToggleTheme={toggleTheme} lic={lic} apple={apple} /></div>
+      </div>
+      <LicenseOverlay lic={lic} />
+      <AppleBuyPage lic={apple} />
+      <AppleLicenseAlert lic={apple} />
+    </ErrorBoundary>
+  );
 }
 
 function ThemeToggle({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: () => void }) {
@@ -239,7 +261,7 @@ function MessageTranscript({ messages, onSaveFile, onPreview, getImageUrl, selfN
   </div>;
 }
 
-function RoomApp({ theme, onToggleTheme, lic }: { theme: ThemeMode; onToggleTheme: () => void; lic: License }) {
+function RoomApp({ theme, onToggleTheme, lic, apple }: { theme: ThemeMode; onToggleTheme: () => void; lic: License; apple: AppleLicense }) {
   const [roomInfo, setRoomInfo] = useState<RoomInfo | null>(null);
   const [messages, setMessages] = useState<LinkMessage[]>([]);
   const [draft, setDraft] = useState("");
@@ -299,11 +321,13 @@ function RoomApp({ theme, onToggleTheme, lic }: { theme: ThemeMode; onToggleThem
   const remoteRoomReadyRef = useRef(false);
   const relayCodeRef = useRef<string>(""); // remembers the relay room code across mode toggles
 
-  // Remote subscription gate. Gated stores: Android (Play, relay-verified) and
-  // Windows (Microsoft Store, client-side). macOS/Linux: free.
+  // Remote subscription gate. Gated stores: Android (Play, relay-verified),
+  // Windows (Microsoft Store, client-side) and macOS (App Store, client-side).
+  // Linux: free.
   const platformRef = useRef<string>("");
   const isAndroidRef = useRef(false);
-  const gatedPlatformRef = useRef(false); // android or windows -> Remote needs a sub
+  const isMacRef = useRef(false);
+  const gatedPlatformRef = useRef(false); // android, windows or macos -> Remote needs a sub
   const purchaseTokenRef = useRef<string>("");
   const [remoteEntitled, setRemoteEntitled] = useState(false);
   const [showPaywall, setShowPaywall] = useState(false);
@@ -311,12 +335,15 @@ function RoomApp({ theme, onToggleTheme, lic }: { theme: ThemeMode; onToggleThem
   const [paywallYearlyPrice, setPaywallYearlyPrice] = useState("");
   const [yearlyDiscountPct, setYearlyDiscountPct] = useState(0);
   const [paywallBusy, setPaywallBusy] = useState(false);
+  // Mac subscription page: the plan picked and its message line.
+  const [remotePlan, setRemotePlan] = useState<"monthly" | "yearly">("monthly");
+  const [remoteMsg, setRemoteMsg] = useState<{ text: string; note: boolean } | null>(null);
 
   const refreshEntitlement = useCallback(async () => {
     try {
       // Android: one subscription covers both plans (by product id).
-      // Windows: check both add-ons by their Store ID.
-      const ids = isAndroidRef.current ? [REMOTE_PRODUCT_ID] : [WIN_MONTHLY_STORE_ID, WIN_YEARLY_STORE_ID];
+      // Windows: check both add-ons by their Store ID. macOS: both subscriptions.
+      const ids = isAndroidRef.current ? [REMOTE_PRODUCT_ID] : isMacRef.current ? [MAC_MONTHLY_ID, MAC_YEARLY_ID] : [WIN_MONTHLY_STORE_ID, WIN_YEARLY_STORE_ID];
       for (const id of ids) {
         const status: any = await getProductStatus(id, "subs");
         if (status?.isOwned) {
@@ -335,9 +362,10 @@ function RoomApp({ theme, onToggleTheme, lic }: { theme: ThemeMode; onToggleThem
       let p = ""; try { p = await platform(); } catch {}
       platformRef.current = p;
       isAndroidRef.current = p === "android";
-      gatedPlatformRef.current = p === "android" || p === "windows";
+      isMacRef.current = p === "macos";
+      gatedPlatformRef.current = p === "android" || p === "windows" || p === "macos";
       if (gatedPlatformRef.current) await refreshEntitlement();
-      else setRemoteEntitled(true); // macOS/Linux: Remote is free
+      else setRemoteEntitled(true); // Linux: Remote is free
     })();
   }, [refreshEntitlement]);
 
@@ -363,6 +391,17 @@ function RoomApp({ theme, onToggleTheme, lic }: { theme: ThemeMode; onToggleThem
         yearly: yearly ? { productId: REMOTE_PRODUCT_ID, offerToken: yearly.offerToken, price: price(yearly), micros: micros(yearly) } : null,
       };
     }
+    // macOS (App Store): two subscriptions. A plan the store did not return is
+    // left out (null); its price is never made up.
+    if (isMacRef.current) {
+      const r: any = await getProducts([MAC_MONTHLY_ID, MAC_YEARLY_ID], "subs");
+      const products: any[] = Array.isArray(r) ? r : (r?.products ?? []);
+      const pick = (id: string) => {
+        const p = products.find(x => x?.productId === id);
+        return p ? { productId: id, price: String(p.formattedPrice ?? ""), micros: 0 } : null;
+      };
+      return { monthly: pick(MAC_MONTHLY_ID), yearly: pick(MAC_YEARLY_ID) };
+    }
     // Windows (Microsoft Store): two add-ons, queried by Store ID.
     const r: any = await getProducts([WIN_MONTHLY_STORE_ID, WIN_YEARLY_STORE_ID], "subs");
     const products: any[] = Array.isArray(r) ? r : (r?.products ?? []);
@@ -377,6 +416,7 @@ function RoomApp({ theme, onToggleTheme, lic }: { theme: ThemeMode; onToggleThem
   }
 
   async function openPaywall() {
+    setRemoteMsg(null);
     setShowPaywall(true); setError(""); setPaywallPrice(""); setPaywallYearlyPrice(""); setYearlyDiscountPct(FALLBACK_DISCOUNT_PCT);
     try {
       const offers = await loadRemoteOffers();
@@ -390,6 +430,44 @@ function RoomApp({ theme, onToggleTheme, lic }: { theme: ThemeMode; onToggleThem
     } catch {}
   }
 
+  // macOS: answers in the subscription page's own message line, in Apple's words.
+  async function subscribeRemoteMac(plan: "monthly" | "yearly") {
+    if (paywallBusy) return;
+    setPaywallBusy(true); setRemoteMsg(null);
+    try {
+      const offers = await loadRemoteOffers();
+      const sel = plan === "yearly" ? offers.yearly : offers.monthly;
+      if (!sel) { setRemoteMsg({ text: APPLE_STORE_UNREACHABLE, note: false }); return; }
+      const result: any = await purchase(sel.productId, "subs");
+      if ((await refreshEntitlement()) || result?.purchaseToken) { setRemoteEntitled(true); setShowPaywall(false); }
+      else setRemoteMsg({ text: APPLE_STORE_UNREACHABLE, note: false });
+    } catch (err) {
+      setRemoteMsg(/cancel/i.test(String(err)) ? { text: "Purchase canceled.", note: true } : { text: APPLE_STORE_UNREACHABLE, note: false });
+    } finally { setPaywallBusy(false); }
+  }
+
+  async function restoreRemoteMac() {
+    if (paywallBusy) return;
+    setPaywallBusy(true); setRemoteMsg(null);
+    try {
+      await restorePurchases("subs");
+      if (await refreshEntitlement()) setShowPaywall(false);
+      else setRemoteMsg({ text: "No subscription found for this Apple ID.", note: true });
+    } catch { setRemoteMsg({ text: APPLE_STORE_UNREACHABLE, note: false }); }
+    finally { setPaywallBusy(false); }
+  }
+
+  // The Mac subscription page is an offer: the cross and Esc close it.
+  function closeRemoteMac() { if (!paywallBusy) { setShowPaywall(false); setRemoteMsg(null); } }
+  const closeRemoteMacRef = useRef(closeRemoteMac);
+  closeRemoteMacRef.current = closeRemoteMac;
+  useEffect(() => {
+    if (!showPaywall || !IS_MAC) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); closeRemoteMacRef.current(); } };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showPaywall]);
+
   async function subscribeRemote(plan: "monthly" | "yearly") {
     if (paywallBusy) return;
     setPaywallBusy(true); setError("");
@@ -401,7 +479,7 @@ function RoomApp({ theme, onToggleTheme, lic }: { theme: ThemeMode; onToggleThem
       const token = result?.purchaseToken;
       if (token) { purchaseTokenRef.current = token; try { await acknowledgePurchase(token); } catch {} }
       const active = await refreshEntitlement();
-      if (active || token) { setRemoteEntitled(true); setShowPaywall(false); lic.refresh(); } // the subscription unlocks the trial too
+      if (active || token) { setRemoteEntitled(true); setShowPaywall(false); }
       else setError("Purchase was not completed.");
     } catch (err) { setError(String(err)); }
     setPaywallBusy(false);
@@ -410,7 +488,7 @@ function RoomApp({ theme, onToggleTheme, lic }: { theme: ThemeMode; onToggleThem
   async function restorePurchase() {
     setPaywallBusy(true); setError("");
     const active = await refreshEntitlement();
-    if (active) { setShowPaywall(false); lic.refresh(); } else setError("No active subscription found for this Google account.");
+    if (active) { setShowPaywall(false); } else setError("No active subscription found for this Google account.");
     setPaywallBusy(false);
   }
 
@@ -602,7 +680,7 @@ function RoomApp({ theme, onToggleTheme, lic }: { theme: ThemeMode; onToggleThem
   function chooseCreateMode(mode: RoomMode) {
     setError("");
     if (mode === "remote") {
-      // Android/Windows: hosting Remote requires an active subscription.
+      // Android, Windows and Mac: hosting Remote requires an active subscription.
       if (gatedPlatformRef.current && !remoteEntitled) { setRoomMode("remote"); openPaywall(); return; }
       setRoomMode("remote");
       if (relayCodeRef.current) {
@@ -930,6 +1008,11 @@ function RoomApp({ theme, onToggleTheme, lic }: { theme: ThemeMode; onToggleThem
         <a className="link-buy" href="#" onClick={e => { e.preventDefault(); setShowInfo(false); closeDrawers(); lic.openOffer(); }}>Buy SideWire</a>
         <span className="sep">|</span>
       </>}
+      {/* Mac App Store: Restore Purchases in every state; the answer opens in an alert. */}
+      {apple.storeBuild && <>
+        <a className="link-report" href="#" onClick={async e => { e.preventDefault(); await apple.restore(false); refreshEntitlement(); }}>Restore Purchases</a>
+        <span className="sep">|</span>
+      </>}
       <a className="link-report" href="https://support.eeriegoesd.com/report-issue/sidewire" onClick={openExternal("https://support.eeriegoesd.com/report-issue/sidewire")}>Report Issue</a>
       <span className="sep">|</span>
       <a className="link-feedback" href="https://support.eeriegoesd.com/community/sidewire" onClick={openExternal("https://support.eeriegoesd.com/community/sidewire")}>Discussions</a>
@@ -964,6 +1047,61 @@ function RoomApp({ theme, onToggleTheme, lic }: { theme: ThemeMode; onToggleThem
       )}
     </>
   );
+
+  // PAYWALL, Mac (App Store Remote subscription): one page covering the window,
+  // laid out as app_related/apple/paywall_layout.txt says, in two columns. Put
+  // on document.body so it also covers the trial bar.
+  if (showPaywall && IS_MAC) {
+    const planPrice = remotePlan === "yearly" ? paywallYearlyPrice : paywallPrice;
+    const per = remotePlan === "yearly" ? "a year" : "a month";
+    const plans: { id: "monthly" | "yearly"; name: string; price: string; renews: string }[] = [
+      { id: "monthly", name: "Monthly", price: paywallPrice, renews: "Renews every month until you cancel." },
+      { id: "yearly", name: "Yearly", price: paywallYearlyPrice, renews: "Renews every year until you cancel." },
+    ];
+    return createPortal(
+      <div className="buy-page mac" role="dialog" aria-modal="true">
+        <button type="button" className="buy-page-close" onClick={closeRemoteMac} title="Not Now" aria-label="Not Now">✕</button>
+        <div className="buy-mac">
+          <div className="buy-mac-left">
+            <div className="buy-page-icon"><SideWireMark /></div>
+            <h2 className="buy-page-title">SideWire Remote</h2>
+            <p className="buy-page-line">Rooms over the internet, end-to-end encrypted.</p>
+            <ul className="buy-page-benefits">
+              <li><span className="buy-page-tick">✓</span>Rooms that work from anywhere</li>
+              <li><span className="buy-page-tick">✓</span>Encrypted on your device</li>
+              <li><span className="buy-page-tick">✓</span>The relay can't read your files</li>
+              <li><span className="buy-page-tick">✓</span>Every room has a password</li>
+            </ul>
+          </div>
+          <div className="buy-mac-right">
+            <div className="buy-page-plans" role="radiogroup" aria-label="Plan">
+              {plans.filter(p => p.price).map(p => (
+                <button key={p.id} type="button" role="radio" aria-checked={remotePlan === p.id}
+                  className={`buy-page-price buy-page-plan-option${remotePlan === p.id ? " selected" : ""}`}
+                  onClick={() => setRemotePlan(p.id)} disabled={paywallBusy}>
+                  <span className="buy-page-plan">{p.name}</span>
+                  <strong>{p.price}</strong>
+                  <span className="buy-page-paid">{p.renews}</span>
+                </button>
+              ))}
+            </div>
+            <p className={`buy-page-msg${remoteMsg?.note ? " note" : ""}`} aria-live="polite">{remoteMsg?.text || ""}</p>
+            <button type="button" className="buy-page-main" onClick={() => subscribeRemoteMac(remotePlan)} disabled={paywallBusy}>
+              {planPrice ? `Subscribe for ${planPrice} ${per}` : "Subscribe"}
+            </button>
+            <p className="buy-page-small">Renews automatically. Cancel any time in your Apple ID's subscription settings.</p>
+            <button type="button" className="buy-page-restore" onClick={restoreRemoteMac} disabled={paywallBusy}>Restore Purchases</button>
+            <p className="buy-page-links">
+              <a href={APPLE_EULA_URL} onClick={openExternal(APPLE_EULA_URL)}>Terms of Use</a>
+              <span aria-hidden="true">·</span>
+              <a href={PRIVACY_URL} onClick={openExternal(PRIVACY_URL)}>Privacy Policy</a>
+            </p>
+          </div>
+        </div>
+      </div>,
+      document.body,
+    );
+  }
 
   // PAYWALL (Android Remote subscription)
   if (showPaywall) return (

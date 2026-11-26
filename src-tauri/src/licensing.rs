@@ -1,8 +1,8 @@
 // Android only: 15-day free trial, then one purchase on Google Play for
 // lifetime use. Copied from Bear in Mind (bear-in-mind/src-tauri/src/licensing.rs)
 // and app_related/android/google_app_billing_models.txt, FREE TRIAL + ONE-TIME
-// UNLOCK ON ANDROID. One addition: the Remote subscription unlocks everything
-// too, so a subscriber never meets the trial at all.
+// UNLOCK ON ANDROID. The Remote subscription does not unlock the app: it only
+// adds Remote, on top of the unlock.
 //
 // THE TRIAL DATE. Play has a minimum price for every one-time product, so there
 // is no free item to hang the date on, and a date kept on the phone is gone
@@ -14,7 +14,7 @@
 // a monotonic timer, so moving the phone's clock back does nothing.
 //
 // The unlock is a one-time, non-consumable product. Play is the source of
-// truth for it and for the subscription, and is asked again on every launch.
+// truth for it, and is asked again on every launch.
 // license.json is only a cache of the answers. A purchase is acknowledged as
 // soon as it is seen and is never consumed.
 //
@@ -28,7 +28,9 @@
 // that answer: a copy re-signed by someone else gets the very same answer from
 // Play, so there it is judged like offline (see evaluate).
 //
-// Off Android every command here is inert and there is no trial and no gate.
+// On the Mac (App Store) the same rule runs on StoreKit instead: see the mac
+// module below. Everywhere else every command here is inert and there is no
+// trial and no gate.
 
 #[cfg(target_os = "android")]
 use std::path::PathBuf;
@@ -50,13 +52,6 @@ const UNLOCK_ID: &str = "com.eeriegoesd.sidewire.unlock";
 #[cfg(target_os = "android")]
 const INAPP: &str = "inapp";
 
-// The Remote subscription (REMOTE_PRODUCT_ID in App.tsx). Holding it unlocks
-// the whole app as well.
-#[cfg(target_os = "android")]
-const REMOTE_SUB_ID: &str = "sidewire_remote_monthly";
-#[cfg(target_os = "android")]
-const SUBS: &str = "subs";
-
 // Where the trial's start date lives. The last part is this app's name there.
 #[cfg(target_os = "android")]
 const TRIAL_URL: &str = "https://eerie-apps-sync.eeriegoesd.workers.dev/trial/sidewire";
@@ -76,7 +71,7 @@ const FRESH: Duration = Duration::from_secs(10 * 60);
 #[cfg(target_os = "android")]
 const STORE_UNREACHABLE: &str =
     "Can't connect to Google Play. Check your internet connection and try again.";
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "macos")))]
 const NOT_STORE_BUILD: &str = "Purchases only work in the Google Play version of SideWire.";
 pub const TRIAL_ENDED: &str = "Your free trial has ended. Buy SideWire to keep using it.";
 
@@ -313,17 +308,11 @@ async fn play_product(app: &AppHandle, id: &str, kind: &str) -> Result<(bool, bo
     Ok((purchased, pending))
 }
 
-// Ask Play about the unlock and the subscription. Returns (owned, pending):
-// owned when either is held, pending for the unlock.
+// Ask Play about the unlock. Returns (owned, pending). The Remote
+// subscription is not asked about: it does not unlock the app.
 #[cfg(target_os = "android")]
 async fn play_owned(app: &AppHandle) -> Result<(bool, bool), String> {
-    let (unlocked, pending) = play_product(app, UNLOCK_ID, INAPP).await?;
-    let subscribed = if unlocked {
-        true
-    } else {
-        play_product(app, REMOTE_SUB_ID, SUBS).await?.0
-    };
-    let owned = unlocked || subscribed;
+    let (owned, pending) = play_product(app, UNLOCK_ID, INAPP).await?;
 
     let mut lic = read_license(app);
     lic.owned = owned;
@@ -443,10 +432,281 @@ pub async fn has_access(app: &AppHandle) -> bool {
     }
 }
 
-// Off Android there is no gate.
-#[cfg(not(target_os = "android"))]
+#[cfg(target_os = "macos")]
+pub async fn has_access(app: &AppHandle) -> bool {
+    mac::has_access(app).await
+}
+
+// Off Android and the Mac there is no gate.
+#[cfg(not(any(target_os = "android", target_os = "macos")))]
 pub async fn has_access(_app: &AppHandle) -> bool {
     true
+}
+
+// ── Mac App Store: the same rule on StoreKit ──
+// Two non-consumable in-app purchases (app_related/apple/free_trial_model.txt):
+//   TRIAL_ID   a free item. Buying it STARTS the trial; the start is its
+//              purchase time, which lives in the user's Apple ID, so deleting
+//              local data or reinstalling cannot reset the trial.
+//   UNLOCK_ID  the paid one-time purchase.
+// StoreKit is the source of truth; license.json is only a cache. FAIL OPEN: the
+// gate engages only once the store confirms it knows the unlock. While the
+// products do not exist yet, or the App Store cannot be reached, the app stays
+// usable (and the trial bar's Buy button still shows). The Remote subscription
+// (App.tsx) does not unlock the app: it only adds Remote.
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::Status;
+    use serde::{Deserialize, Serialize};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    use tauri::{AppHandle, Manager};
+    use tauri_plugin_iap::{IapExt, PurchaseRequest};
+
+    // Trial length. MUST match APPLE_TRIAL_DAYS in License.tsx.
+    const TRIAL_MS: i64 = 7 * 86_400_000;
+    // MUST match the product IDs in App Store Connect exactly.
+    const UNLOCK_ID: &str = "com.eeriegoesd.sidewire.unlock";
+    const TRIAL_ID: &str = "com.eeriegoesd.sidewire.trial";
+    const INAPP: &str = "inapp";
+    // The same string is defined in License.tsx; keep the two identical.
+    const STORE_UNREACHABLE: &str =
+        "Can't connect to the App Store. Check your internet connection and try again.";
+
+    #[derive(Serialize, Deserialize, Clone, Copy, Default)]
+    #[serde(rename_all = "camelCase")]
+    struct License {
+        owned: bool,
+        // 0 means the trial has never been started.
+        trial_start_ms: i64,
+        // The trial time last saved, and the Mac's clock at that moment.
+        #[serde(default)]
+        last_seen_ms: i64,
+        #[serde(default)]
+        last_clock_ms: i64,
+    }
+
+    fn cache_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+        let dir = app.path().app_local_data_dir().ok()?;
+        let _ = std::fs::create_dir_all(&dir);
+        Some(dir.join("license.json"))
+    }
+
+    fn read_cache(app: &AppHandle) -> License {
+        cache_path(app)
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    fn write_cache(app: &AppHandle, lic: &License) {
+        if let (Some(p), Ok(json)) = (cache_path(app), serde_json::to_vec(lic)) {
+            let _ = std::fs::write(p, json);
+        }
+    }
+
+    fn now_ms() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    }
+
+    // The time the trial is measured against. It moves forward with the clock
+    // but ignores the clock going back, and is never earlier than the start
+    // Apple recorded, so setting the Mac's clock back cannot stretch the trial.
+    fn trial_now(app: &AppHandle, trial_start_ms: i64) -> i64 {
+        let mut c = read_cache(app);
+        let clock = now_ms();
+        let moved = if c.last_seen_ms == 0 {
+            clock
+        } else {
+            c.last_seen_ms + (clock - c.last_clock_ms).max(0)
+        };
+        let now = moved.max(trial_start_ms);
+        // Saved when the clock went back (the new clock is the base from now
+        // on), otherwise at most once a minute.
+        if clock < c.last_clock_ms || now > c.last_seen_ms + 60_000 {
+            c.last_seen_ms = now;
+            c.last_clock_ms = clock;
+            write_cache(app, &c);
+        }
+        now
+    }
+
+    // True only when the App Store answered AND knows the unlock. StoreKit says
+    // "not owned" for a product that does not exist, so only this check can
+    // tell "not bought" from "no answer".
+    async fn store_ready(app: &AppHandle) -> bool {
+        matches!(
+            app.iap().get_products(vec![UNLOCK_ID.to_string()], INAPP.to_string()).await,
+            Ok(resp) if resp.products.iter().any(|p| p.product_id == UNLOCK_ID)
+        )
+    }
+
+    // Ask Apple about both products. Writes the cache ONLY when Apple answered
+    // for both, so a failed read never overwrites a paying user's record.
+    async fn refresh_from_store(app: &AppHandle) -> Option<License> {
+        let unlock = app
+            .iap()
+            .get_product_status(UNLOCK_ID.to_string(), INAPP.to_string())
+            .await
+            .ok()?;
+        let trial = app
+            .iap()
+            .get_product_status(TRIAL_ID.to_string(), INAPP.to_string())
+            .await
+            .ok()?;
+        let trial_start_ms = if trial.is_owned {
+            trial
+                .purchase_time
+                .filter(|t| *t > 0)
+                .unwrap_or_else(|| read_cache(app).trial_start_ms)
+        } else {
+            0
+        };
+        // Updated in place so the latest time seen survives.
+        let mut lic = read_cache(app);
+        lic.owned = unlock.is_owned;
+        lic.trial_start_ms = trial_start_ms;
+        write_cache(app, &lic);
+        Some(lic)
+    }
+
+    // The gate runs before every send, so one store answer is reused for a
+    // minute. Buying, starting the trial or restoring clears it.
+    static ACCESS_MEMO: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+
+    fn forget_access() {
+        if let Ok(mut memo) = ACCESS_MEMO.lock() {
+            *memo = None;
+        }
+    }
+
+    // Blocked ONLY once a STARTED trial has run out and nothing is bought. The
+    // pre-trial state is allowed (the start page covers the window), and every
+    // missing store answer fails open.
+    pub async fn has_access(app: &AppHandle) -> bool {
+        if let Ok(memo) = ACCESS_MEMO.lock() {
+            if let Some((at, ok)) = *memo {
+                if at.elapsed() < Duration::from_secs(60) {
+                    return ok;
+                }
+            }
+        }
+        let ok = if !store_ready(app).await {
+            true
+        } else {
+            match refresh_from_store(app).await {
+                None => true,
+                Some(lic) if lic.owned => true,
+                Some(lic) => !(lic.trial_start_ms > 0
+                    && trial_now(app, lic.trial_start_ms) >= lic.trial_start_ms + TRIAL_MS),
+            }
+        };
+        if let Ok(mut memo) = ACCESS_MEMO.lock() {
+            *memo = Some((Instant::now(), ok));
+        }
+        ok
+    }
+
+    // store_ready false: no trustworthy answer, and the page keeps the app
+    // open (owned and the trial start are the cache's, never trusted).
+    pub async fn status(app: &AppHandle) -> Status {
+        if store_ready(app).await {
+            if let Some(l) = refresh_from_store(app).await {
+                return Status {
+                    owned: l.owned,
+                    pending: false,
+                    trial_start_ms: l.trial_start_ms,
+                    now_ms: trial_now(app, l.trial_start_ms),
+                    store_ready: true,
+                    setup: false,
+                };
+            }
+        }
+        let c = read_cache(app);
+        Status {
+            owned: c.owned,
+            pending: false,
+            trial_start_ms: c.trial_start_ms,
+            now_ms: trial_now(app, c.trial_start_ms),
+            store_ready: false,
+            setup: false,
+        }
+    }
+
+    // The unlock's price as the store formats it for this user. Empty when
+    // unknown; never hardcoded.
+    pub async fn price(app: &AppHandle) -> String {
+        app.iap()
+            .get_products(vec![UNLOCK_ID.to_string()], INAPP.to_string())
+            .await
+            .ok()
+            .and_then(|resp| resp.products.into_iter().find(|p| p.product_id == UNLOCK_ID))
+            .and_then(|p| p.formatted_price)
+            .unwrap_or_default()
+    }
+
+    pub async fn start_trial(app: &AppHandle) -> Result<i64, String> {
+        let bought = app
+            .iap()
+            .purchase(PurchaseRequest {
+                product_id: TRIAL_ID.to_string(),
+                product_type: INAPP.to_string(),
+                options: None,
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        forget_access();
+        // Apple's record first: on a reinstall it carries the ORIGINAL start.
+        if let Some(l) = refresh_from_store(app).await {
+            if l.trial_start_ms > 0 {
+                return Ok(l.trial_start_ms);
+            }
+        }
+        let mut c = read_cache(app);
+        c.trial_start_ms = bought.purchase_time;
+        write_cache(app, &c);
+        Ok(c.trial_start_ms)
+    }
+
+    pub async fn buy(app: &AppHandle) -> Result<bool, String> {
+        app.iap()
+            .purchase(PurchaseRequest {
+                product_id: UNLOCK_ID.to_string(),
+                product_type: INAPP.to_string(),
+                options: None,
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        forget_access();
+        match refresh_from_store(app).await {
+            Some(l) => Ok(l.owned),
+            None => {
+                // StoreKit confirmed the purchase above.
+                let mut c = read_cache(app);
+                c.owned = true;
+                write_cache(app, &c);
+                Ok(true)
+            }
+        }
+    }
+
+    // Success means Apple confirmed the result: ownership and the trial start
+    // both come back from Apple, so restoring never hands out a fresh trial and
+    // an edited license.json never makes "owned" true.
+    pub async fn restore(app: &AppHandle) -> Result<bool, String> {
+        app.iap()
+            .restore_purchases(INAPP.to_string())
+            .await
+            .map_err(|e| e.to_string())?;
+        forget_access();
+        refresh_from_store(app)
+            .await
+            .map(|l| l.owned)
+            .ok_or_else(|| STORE_UNREACHABLE.to_string())
+    }
 }
 
 #[tauri::command]
@@ -485,7 +745,11 @@ pub async fn iap_status(app: AppHandle) -> Result<Status, String> {
             }
         })
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "macos")]
+    {
+        Ok(mac::status(&app).await)
+    }
+    #[cfg(not(any(target_os = "android", target_os = "macos")))]
     {
         let _ = &app;
         Ok(Status {
@@ -518,7 +782,11 @@ pub async fn iap_price(app: AppHandle) -> Result<String, String> {
             .and_then(|p| p.formatted_price)
             .unwrap_or_default())
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "macos")]
+    {
+        Ok(mac::price(&app).await)
+    }
+    #[cfg(not(any(target_os = "android", target_os = "macos")))]
     {
         let _ = &app;
         Ok(String::new())
@@ -551,7 +819,11 @@ pub async fn iap_start_trial(app: AppHandle) -> Result<i64, String> {
         }
         Ok(start)
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "macos")]
+    {
+        mac::start_trial(&app).await
+    }
+    #[cfg(not(any(target_os = "android", target_os = "macos")))]
     {
         let _ = &app;
         Err(NOT_STORE_BUILD.to_string())
@@ -588,7 +860,11 @@ pub async fn iap_buy(app: AppHandle) -> Result<bool, String> {
             .map_err(|_| STORE_UNREACHABLE.to_string())?;
         Ok(owned)
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "macos")]
+    {
+        mac::buy(&app).await
+    }
+    #[cfg(not(any(target_os = "android", target_os = "macos")))]
     {
         let _ = &app;
         Err(NOT_STORE_BUILD.to_string())
@@ -612,7 +888,11 @@ pub async fn iap_restore(app: AppHandle) -> Result<bool, String> {
             .map_err(|_| STORE_UNREACHABLE.to_string())?;
         Ok(owned)
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "macos")]
+    {
+        mac::restore(&app).await
+    }
+    #[cfg(not(any(target_os = "android", target_os = "macos")))]
     {
         let _ = &app;
         Err(NOT_STORE_BUILD.to_string())
