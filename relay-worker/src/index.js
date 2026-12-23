@@ -152,7 +152,8 @@ async function mayHost(env, msg) {
     return verifyPlayToken(env, msg.purchaseToken);
   }
   if (msg.client === "windows" && microsoftReady(env)) {
-    if (msg.proof?.store !== "microsoft") return env.REQUIRE_WINDOWS_PROOF !== "1";
+    // The Store on that PC may give no key (nobody signed in to it): same as none.
+    if (msg.proof?.store !== "microsoft" || !msg.proof.key) return env.REQUIRE_WINDOWS_PROOF !== "1";
     // Microsoft not answering is no reason to lock out someone who pays.
     try { return await verifyMicrosoftProof(env, msg.proof); } catch (e) { log({ level: "error", action: "microsoft_verify_error", error: e.message }); return true; }
   }

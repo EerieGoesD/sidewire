@@ -93,6 +93,12 @@ export async function verifyMicrosoftProof(env, proof) {
     body: JSON.stringify({ b2bKey: proof.key }),
   });
   if (res.status >= 500 || res.status === 429) throw new Error(`Microsoft answered ${res.status}`);
-  if (!res.ok) { console.error("Microsoft verify failed:", res.status, (await res.text()).slice(0, 300)); return false; }
+  if (!res.ok) {
+    const answer = await res.text();
+    // Our own ticket refused (its secret ran out): not the customer's fault.
+    if (/Authorization header is invalid/i.test(answer)) throw new Error("Microsoft refused the relay's own ticket");
+    console.error("Microsoft verify failed:", res.status, answer.slice(0, 300));
+    return false;
+  }
   return runningOnMicrosoft((await res.json()).items, MS_STORE_IDS);
 }
