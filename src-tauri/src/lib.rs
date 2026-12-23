@@ -807,15 +807,21 @@ fn start_link_server(device_name: String) -> Result<LinkRuntime, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // The store's purchases: Google Play, the Microsoft Store and the App Store
+    // through the IAP plugin, or (AppGallery build, cfg huawei) HUAWEI IAP.
+    #[cfg(not(all(target_os = "android", huawei)))]
+    let store = tauri_plugin_iap::init();
+    #[cfg(all(target_os = "android", huawei))]
+    let store = licensing::huawei::init();
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init()).plugin(tauri_plugin_opener::init()).plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_iap::init()).plugin(tauri_plugin_os::init()).plugin(tauri_plugin_fs::init())
+        .plugin(store).plugin(tauri_plugin_os::init()).plugin(tauri_plugin_fs::init())
         .setup(|app| {
             let runtime = start_link_server(local_device_name()).map_err(|e| Box::<dyn std::error::Error>::from(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
             app.manage(runtime);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_room_info, discover_rooms, list_messages, send_text, share_file, clear_messages, save_conversation, load_conversation, list_saved_conversations, delete_conversation, cleanup_old_files_now, remote_set_key, remote_clear_key, remote_encrypt_text, remote_decrypt_text, remote_encrypt_file, remote_encrypt_bytes, remote_file_meta, remote_decrypt_file, read_file_base64, save_local_download, save_host_file, remote_decrypt_base64, host_file_base64, lan_decrypt_base64, share_file_bytes, start_local_hosting, stop_local_hosting, set_window_theme, licensing::iap_status, licensing::iap_price, licensing::iap_start_trial, licensing::iap_buy, licensing::iap_restore])
+        .invoke_handler(tauri::generate_handler![get_room_info, discover_rooms, list_messages, send_text, share_file, clear_messages, save_conversation, load_conversation, list_saved_conversations, delete_conversation, cleanup_old_files_now, remote_set_key, remote_clear_key, remote_encrypt_text, remote_decrypt_text, remote_encrypt_file, remote_encrypt_bytes, remote_file_meta, remote_decrypt_file, read_file_base64, save_local_download, save_host_file, remote_decrypt_base64, host_file_base64, lan_decrypt_base64, share_file_bytes, start_local_hosting, stop_local_hosting, set_window_theme, licensing::iap_status, licensing::iap_price, licensing::iap_start_trial, licensing::iap_buy, licensing::iap_restore, licensing::huawei_remote, licensing::microsoft_store_key])
         .run(tauri::generate_context!()).expect("error while running tauri application");
 }
 

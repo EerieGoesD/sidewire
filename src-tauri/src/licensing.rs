@@ -28,6 +28,11 @@
 // that answer: a copy re-signed by someone else gets the very same answer from
 // Play, so there it is judged like offline (see evaluate).
 //
+// THE APPGALLERY BUILD (SIDEWIRE_STORE=huawei, see build.rs) keeps the trial,
+// the gate and the cache, and swaps Google Play for HUAWEI IAP (mod huawei, at
+// the bottom): play_owned, product_known, the price, buying and restoring, and
+// the Remote subscription, which the page asks for there.
+//
 // On the Mac (App Store) the same rule runs on StoreKit instead: see the mac
 // module below. Everywhere else every command here is inert and there is no
 // trial and no gate.
@@ -45,11 +50,12 @@ use serde::Serialize;
 use tauri::AppHandle;
 
 // Must match the product ID created in Play Console exactly.
-#[cfg(target_os = "android")]
+// The AppGallery build's copy is in HuaweiIapPlugin.kt.
+#[cfg(all(target_os = "android", not(huawei)))]
 const UNLOCK_ID: &str = "com.eeriegoesd.sidewire.unlock";
 
 // A one-time product; the plugin calls that type "inapp".
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", not(huawei)))]
 const INAPP: &str = "inapp";
 
 // Where the trial's start date lives. The last part is this app's name there.
@@ -58,8 +64,11 @@ const TRIAL_URL: &str = "https://eerie-apps-sync.eeriegoesd.workers.dev/trial/si
 
 // Trial length in ms. MUST match TRIAL_DAYS in License.tsx. 15 days, so it
 // outlasts Google's 14-day closed test.
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", not(huawei)))]
 const TRIAL_MS: i64 = 15 * 86_400_000;
+// The AppGallery build: 7 days.
+#[cfg(all(target_os = "android", huawei))]
+const TRIAL_MS: i64 = 7 * 86_400_000;
 
 // How long one answer from Play and the Worker is trusted before the gate asks
 // again. Launch and every return to the app ask anyway, so sending almost
@@ -68,9 +77,12 @@ const TRIAL_MS: i64 = 15 * 86_400_000;
 const FRESH: Duration = Duration::from_secs(10 * 60);
 
 // The same strings are defined in License.tsx; keep the two identical.
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", not(huawei)))]
 const STORE_UNREACHABLE: &str =
     "Can't connect to Google Play. Check your internet connection and try again.";
+#[cfg(all(target_os = "android", huawei))]
+const STORE_UNREACHABLE: &str =
+    "Can't connect to AppGallery. Check your internet connection and try again.";
 #[cfg(not(any(target_os = "android", target_os = "macos")))]
 const NOT_STORE_BUILD: &str = "Purchases only work in the Google Play version of SideWire.";
 pub const TRIAL_ENDED: &str = "Your free trial has ended. Buy SideWire to keep using it.";
@@ -129,7 +141,7 @@ enum Reach {
 }
 
 // The one rule, online or off: owned, or the trial not started yet (the start
-// screen covers the app then), or started less than 15 days ago.
+// screen covers the app then), or started less than TRIAL_MS ago.
 #[cfg(target_os = "android")]
 fn allowed(owned: bool, trial_start_ms: i64, now: i64) -> bool {
     owned || trial_start_ms == 0 || now < trial_start_ms + TRIAL_MS
@@ -284,7 +296,7 @@ async fn trial_server(device: String, start: bool) -> Result<TrialAnswer, String
 // Play has not had acknowledged yet: Play refunds one that never is, and this
 // runs on every launch, so a purchase that cleared while the app was closed is
 // acknowledged the next time it opens.
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", not(huawei)))]
 async fn play_product(app: &AppHandle, id: &str, kind: &str) -> Result<(bool, bool), String> {
     use tauri_plugin_iap::{IapExt, PurchaseStateValue};
 
@@ -312,7 +324,12 @@ async fn play_product(app: &AppHandle, id: &str, kind: &str) -> Result<(bool, bo
 // subscription is not asked about: it does not unlock the app.
 #[cfg(target_os = "android")]
 async fn play_owned(app: &AppHandle) -> Result<(bool, bool), String> {
+    #[cfg(not(huawei))]
     let (owned, pending) = play_product(app, UNLOCK_ID, INAPP).await?;
+    // AppGallery: the plugin checks Huawei's signature on the record, so a
+    // true here is a paid unlock. HUAWEI IAP has no pending state here.
+    #[cfg(huawei)]
+    let (owned, pending) = (huawei::call::<huawei::Owned>(app, "owned").await?.owned, false);
 
     let mut lic = read_license(app);
     lic.owned = owned;
@@ -363,7 +380,12 @@ async fn refresh(app: &AppHandle) -> Result<Verified, String> {
 // not know it (the setup phase). Err: Play could not be reached. Play answers
 // "not owned" for a product that does not exist, so only this check can tell
 // "not bought" from "not set up".
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", huawei))]
+async fn product_known(app: &AppHandle) -> Result<bool, String> {
+    Ok(huawei::call::<huawei::Product>(app, "product").await?.known)
+}
+
+#[cfg(all(target_os = "android", not(huawei)))]
 async fn product_known(app: &AppHandle) -> Result<bool, String> {
     use tauri_plugin_iap::IapExt;
     let resp = app
@@ -767,7 +789,15 @@ pub async fn iap_status(app: AppHandle) -> Result<Status, String> {
 // hardcoded: the same product is a different amount and currency per country.
 #[tauri::command]
 pub async fn iap_price(app: AppHandle) -> Result<String, String> {
-    #[cfg(target_os = "android")]
+    // AppGallery formats it for this HUAWEI ID's country.
+    #[cfg(all(target_os = "android", huawei))]
+    {
+        Ok(huawei::call::<huawei::Product>(&app, "product")
+            .await
+            .map(|p| p.price)
+            .unwrap_or_default())
+    }
+    #[cfg(all(target_os = "android", not(huawei)))]
     {
         use tauri_plugin_iap::IapExt;
         let resp = app
@@ -836,7 +866,23 @@ pub async fn iap_start_trial(app: AppHandle) -> Result<i64, String> {
 // front, and that is where pending shows up.
 #[tauri::command]
 pub async fn iap_buy(app: AppHandle) -> Result<bool, String> {
-    #[cfg(target_os = "android")]
+    // AppGallery's checkout, signing in to a HUAWEI ID first if needed. A
+    // cancel comes back as an error with "cancel" in it, as on Play.
+    #[cfg(all(target_os = "android", huawei))]
+    {
+        let owned = huawei::call::<huawei::Owned>(&app, "buy").await?.owned;
+        let mut lic = read_license(&app);
+        lic.owned = owned;
+        write_license(&app, &lic);
+        if let Ok(mut last) = LAST.lock() {
+            if let Some(v) = last.as_mut() {
+                v.owned = owned;
+                v.pending = false;
+            }
+        }
+        Ok(owned)
+    }
+    #[cfg(all(target_os = "android", not(huawei)))]
     {
         use tauri_plugin_iap::{IapExt, PurchaseRequest};
         let bought = app
@@ -876,7 +922,15 @@ pub async fn iap_buy(app: AppHandle) -> Result<bool, String> {
 // not answer it is an error, never a quiet success.
 #[tauri::command]
 pub async fn iap_restore(app: AppHandle) -> Result<bool, String> {
-    #[cfg(target_os = "android")]
+    // AppGallery's own record for this HUAWEI ID.
+    #[cfg(all(target_os = "android", huawei))]
+    {
+        let (owned, _) = play_owned(&app)
+            .await
+            .map_err(|_| STORE_UNREACHABLE.to_string())?;
+        Ok(owned)
+    }
+    #[cfg(all(target_os = "android", not(huawei)))]
     {
         use tauri_plugin_iap::IapExt;
         app.iap()
@@ -896,5 +950,119 @@ pub async fn iap_restore(app: AppHandle) -> Result<bool, String> {
     {
         let _ = &app;
         Err(NOT_STORE_BUILD.to_string())
+    }
+}
+
+// ── The Remote subscription on AppGallery ──
+// Google Play, the Microsoft Store and the App Store go through the IAP plugin
+// from the page (App.tsx); AppGallery goes through these. what: "remoteProducts"
+// (the plans and their prices), "remoteOwned" (the running plan with Huawei's
+// signed record, which the relay checks itself), "buyRemote", "manageRemote".
+#[tauri::command]
+pub async fn huawei_remote(
+    app: AppHandle,
+    what: String,
+    product_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    #[cfg(all(target_os = "android", huawei))]
+    {
+        const COMMANDS: [&str; 4] = ["remoteProducts", "remoteOwned", "buyRemote", "manageRemote"];
+        let command = COMMANDS
+            .iter()
+            .find(|c| **c == what)
+            .ok_or_else(|| "unknown command".to_string())?;
+        huawei::call_with(
+            &app,
+            command,
+            serde_json::json!({ "productId": product_id.unwrap_or_default() }),
+        )
+        .await
+    }
+    #[cfg(not(all(target_os = "android", huawei)))]
+    {
+        let _ = (&app, what, product_id);
+        Err("Only in the AppGallery version.".to_string())
+    }
+}
+
+// ── The Remote subscription on Windows ──
+// Trades the relay's ticket for a Store ID key: a text signed by Microsoft that
+// stands for the person signed in to the Microsoft Store. The relay asks
+// Microsoft with it whether that person's subscription is running.
+#[tauri::command]
+pub async fn microsoft_store_key(ticket: String) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            use windows::{core::HSTRING, Services::Store::StoreContext};
+            StoreContext::GetDefault()
+                .and_then(|c| {
+                    c.GetCustomerPurchaseIdAsync(&HSTRING::from(ticket), &HSTRING::from("sidewire"))
+                })
+                .and_then(|op| op.get())
+                .map(|key| key.to_string())
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = ticket;
+        Err("Only on Windows.".to_string())
+    }
+}
+
+// The AppGallery build's link to HUAWEI IAP: the Kotlin plugin in
+// gen/android/huawei (HuaweiIapPlugin.kt), which only exists in that build.
+#[cfg(all(target_os = "android", huawei))]
+pub mod huawei {
+    use serde::de::DeserializeOwned;
+    use serde::Deserialize;
+    use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
+    use tauri::{AppHandle, Manager, Wry};
+
+    struct Iap(PluginHandle<Wry>);
+
+    #[derive(Deserialize)]
+    pub struct Owned {
+        pub owned: bool,
+    }
+
+    #[derive(Deserialize)]
+    pub struct Product {
+        pub known: bool,
+        #[serde(default)]
+        pub price: String,
+    }
+
+    pub fn init() -> TauriPlugin<Wry> {
+        Builder::new("huawei-iap")
+            // Tells the page it is the AppGallery build (License.tsx,
+            // IS_HUAWEI): its 7-day trial and AppGallery's name in the text.
+            .js_init_script("window.__SW_STORE__ = 'huawei';")
+            .setup(|app, api| {
+                let handle = api
+                    .register_android_plugin("com.eeriegoesd.sidewire.huawei", "HuaweiIapPlugin")?;
+                app.manage(Iap(handle));
+                Ok(())
+            })
+            .build()
+    }
+
+    pub async fn call<T: DeserializeOwned>(app: &AppHandle, command: &str) -> Result<T, String> {
+        call_with(app, command, serde_json::json!({})).await
+    }
+
+    pub async fn call_with<T: DeserializeOwned>(
+        app: &AppHandle,
+        command: &str,
+        args: serde_json::Value,
+    ) -> Result<T, String> {
+        let handle = app.state::<Iap>().0.clone();
+        handle
+            .run_mobile_plugin_async::<T>(command, args)
+            .await
+            .map_err(|e| e.to_string())
     }
 }

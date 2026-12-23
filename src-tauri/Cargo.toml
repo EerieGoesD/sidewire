@@ -1,6 +1,6 @@
 [package]
 name = "eerie-link"
-version = "0.1.0"
+version = "0.1.15"
 description = "Message and file transfer between your devices, local or end-to-end encrypted remote"
 authors = ["EERIE"]
 edition = "2021"
@@ -43,3 +43,7 @@ tauri-plugin-os = "2"
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 ureq = "3"          # the free trial's call to the EERIE Worker (licensing.rs)
+
+[target.'cfg(windows)'.dependencies]
+# The Microsoft Store key the relay checks (licensing.rs, microsoft_store_key).
+windows = { version = "0.61", features = ["Services_Store"] }

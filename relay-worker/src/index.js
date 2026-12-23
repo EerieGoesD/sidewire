@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { microsoftReady, microsoftTicket, verifyHuaweiProof, verifyMicrosoftProof } from "./store-proof.js";
 
 // SideWire relay on Cloudflare: the Cloudflare version of relay/server.js.
 // Each Remote room is its own Durable Object, which holds the room's sockets
@@ -139,10 +140,35 @@ async function verifyPlayToken(env, purchaseToken) {
   return active;
 }
 
+// May this client host a Remote room?
+//   Android     Google Play's word, or Huawei's signed record (AppGallery).
+//   Windows     Microsoft's word, once the relay has its Microsoft key. A
+//               version from before that sends no proof and is let through
+//               until REQUIRE_WINDOWS_PROOF is "1".
+//   Mac, Linux  not checked here (the Mac asks the App Store itself).
+async function mayHost(env, msg) {
+  if (msg.client === "android") {
+    if (msg.proof?.store === "huawei") return verifyHuaweiProof(env.HUAWEI_IAP_PUBLIC_KEY, msg.proof);
+    return verifyPlayToken(env, msg.purchaseToken);
+  }
+  if (msg.client === "windows" && microsoftReady(env)) {
+    if (msg.proof?.store !== "microsoft") return env.REQUIRE_WINDOWS_PROOF !== "1";
+    // Microsoft not answering is no reason to lock out someone who pays.
+    try { return await verifyMicrosoftProof(env, msg.proof); } catch (e) { log({ level: "error", action: "microsoft_verify_error", error: e.message }); return true; }
+  }
+  return true;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/health") return Response.json({ status: "ok" });
+    // The Windows app's first step to its Store ID key; null until it is set up.
+    if (url.pathname === "/microsoft-ticket") {
+      let ticket = null;
+      try { ticket = await microsoftTicket(env); } catch (e) { log({ level: "error", action: "microsoft_ticket_error", error: e.message }); }
+      return Response.json({ ticket }, { headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } });
+    }
     if (url.pathname.startsWith("/admin/")) return admin(url, env);
     if ((request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") return new Response(null, { status: 404 });
 
@@ -265,13 +291,9 @@ export class Room extends DurableObject {
 
       if (type === "create_room") {
         if (!att.create || this.getRoom()) { this.error(ws, "Could not create a room. Please try again."); return; }
-        // Android clients must hold an active subscription to host a Remote room.
-        // Desktop/other clients are not gated.
-        if (msg.client === "android") {
-          let entitled = false;
-          try { entitled = await verifyPlayToken(this.env, msg.purchaseToken); } catch (e) { log({ level: "error", action: "play_verify_error", clientIp: att.ip, error: e.message }); }
-          if (!entitled) { this.error(ws, "subscription_required"); return; }
-        }
+        let entitled = false;
+        try { entitled = await mayHost(this.env, msg); } catch (e) { log({ level: "error", action: "store_verify_error", client: msg.client, clientIp: att.ip, error: e.message }); }
+        if (!entitled) { this.error(ws, "subscription_required"); return; }
         att.deviceName = msg.deviceName || "Host";
         att.isHost = true;
         att.inRoom = true;

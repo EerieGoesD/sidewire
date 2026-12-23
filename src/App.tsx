@@ -35,7 +35,7 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { platform } from "@tauri-apps/plugin-os";
 import { getProducts, getProductStatus, purchase, acknowledgePurchase, restorePurchases } from "@choochmeque/tauri-plugin-iap-api";
-import { LicenseOverlay, useLicense, useAppleLicense, AppleBuyPage, AppleTrialBar, AppleLicenseAlert, SideWireMark, IS_MAC, APPLE_STORE_UNREACHABLE } from "./License";
+import { LicenseOverlay, useLicense, useAppleLicense, AppleBuyPage, AppleTrialBar, AppleLicenseAlert, SideWireMark, IS_MAC, IS_HUAWEI, STORE_UNREACHABLE, APPLE_STORE_UNREACHABLE } from "./License";
 import type { License, AppleLicense } from "./License";
 import "./App.css";
 
@@ -115,6 +115,7 @@ const RELAY_URL = "wss://sidewire-relay.eeriegoesd.workers.dev"; // relay-worker
 // Android (Play): one subscription product with a monthly AND a yearly base plan.
 // Windows (Microsoft Store): two separate add-ons (monthly + yearly).
 // macOS (App Store): two auto-renewable subscriptions in one group.
+// AppGallery (the Android build with IS_HUAWEI): two auto-renewable subscriptions.
 // Linux: Remote stays free.
 const REMOTE_PRODUCT_ID = "sidewire_remote_monthly";
 // Windows (Microsoft Store): the IAP plugin looks up add-ons by their 12-char
@@ -127,12 +128,15 @@ const WIN_YEARLY_STORE_ID = "9P5JH1TM2CPR";
 // macOS (App Store Connect): MUST match the subscription product IDs exactly.
 const MAC_MONTHLY_ID = "com.eeriegoesd.sidewire.remote.monthly";
 const MAC_YEARLY_ID = "com.eeriegoesd.sidewire.remote.yearly";
+// AppGallery Connect: the same two IDs, also in HuaweiIapPlugin.kt and the relay.
+const HUAWEI_MONTHLY_ID = "com.eeriegoesd.sidewire.remote.monthly";
+const HUAWEI_YEARLY_ID = "com.eeriegoesd.sidewire.remote.yearly";
 // Apple's standard licence (Terms of Use), linked on the Mac subscription page.
 const APPLE_EULA_URL = "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/";
 const PRIVACY_URL = "https://eeriegoesd.com/privacy/sidewire/";
 // Shown instantly on the yearly button so the "% off" badge does not pop in after
 // the store's live prices load; recomputed from the real prices once they arrive.
-const FALLBACK_DISCOUNT_PCT = Math.round((1 - 19.99 / (2.99 * 12)) * 100);
+const FALLBACK_DISCOUNT_PCT = Math.round((1 - 14.99 / (1.99 * 12)) * 100);
 // User-facing file size limits (see the 32 MiB message limit in
 // relay-worker/src/index.js and DefaultBodyLimit in src-tauri/src/lib.rs).
 const LOCAL_MAX_LABEL = "500 MB";
@@ -329,6 +333,12 @@ function RoomApp({ theme, onToggleTheme, lic, apple }: { theme: ThemeMode; onTog
   const isMacRef = useRef(false);
   const gatedPlatformRef = useRef(false); // android, windows or macos -> Remote needs a sub
   const purchaseTokenRef = useRef<string>("");
+  // AppGallery: Huawei's signed record of the subscription. The relay checks it.
+  const huaweiProofRef = useRef<{ store: "huawei"; data: string; signature: string; algorithm: string } | null>(null);
+  // AppGallery sells the Remote plans only once Huawei has approved them. Until
+  // it answers with a plan (or one is owned), Remote hosting is not shown;
+  // joining a Remote room works all the same.
+  const [remoteOffered, setRemoteOffered] = useState(!IS_HUAWEI);
   const [remoteEntitled, setRemoteEntitled] = useState(false);
   const [showPaywall, setShowPaywall] = useState(false);
   const [paywallPrice, setPaywallPrice] = useState("");
@@ -341,6 +351,13 @@ function RoomApp({ theme, onToggleTheme, lic, apple }: { theme: ThemeMode; onTog
 
   const refreshEntitlement = useCallback(async () => {
     try {
+      if (IS_HUAWEI) {
+        const r = await invoke<{ owned: boolean; data?: string; signature?: string; algorithm?: string }>("huawei_remote", { what: "remoteOwned" });
+        huaweiProofRef.current = r.owned && r.data && r.signature ? { store: "huawei", data: r.data, signature: r.signature, algorithm: r.algorithm || "" } : null;
+        setRemoteEntitled(!!huaweiProofRef.current);
+        if (huaweiProofRef.current) setRemoteOffered(true);
+        return !!huaweiProofRef.current;
+      }
       // Android: one subscription covers both plans (by product id).
       // Windows: check both add-ons by their Store ID. macOS: both subscriptions.
       const ids = isAndroidRef.current ? [REMOTE_PRODUCT_ID] : isMacRef.current ? [MAC_MONTHLY_ID, MAC_YEARLY_ID] : [WIN_MONTHLY_STORE_ID, WIN_YEARLY_STORE_ID];
@@ -364,6 +381,7 @@ function RoomApp({ theme, onToggleTheme, lic, apple }: { theme: ThemeMode; onTog
       isAndroidRef.current = p === "android";
       isMacRef.current = p === "macos";
       gatedPlatformRef.current = p === "android" || p === "windows" || p === "macos";
+      if (IS_HUAWEI) loadRemoteOffers().then(o => { if (o.monthly || o.yearly) setRemoteOffered(true); }).catch(() => {});
       if (gatedPlatformRef.current) await refreshEntitlement();
       else setRemoteEntitled(true); // Linux: Remote is free
     })();
@@ -376,6 +394,12 @@ function RoomApp({ theme, onToggleTheme, lic, apple }: { theme: ThemeMode; onTog
     monthly: { productId: string; offerToken?: string; price: string; micros: number } | null;
     yearly: { productId: string; offerToken?: string; price: string; micros: number } | null;
   }> {
+    // AppGallery: a plan it does not sell (yet) is left out.
+    if (IS_HUAWEI) {
+      const r = await invoke<Record<"monthly" | "yearly", { price: string; micros: number } | undefined>>("huawei_remote", { what: "remoteProducts" });
+      const plan = (p: { price: string; micros: number } | undefined, productId: string) => p ? { productId, price: p.price || "", micros: Number(p.micros || 0) } : null;
+      return { monthly: plan(r.monthly, HUAWEI_MONTHLY_ID), yearly: plan(r.yearly, HUAWEI_YEARLY_ID) };
+    }
     if (isAndroidRef.current) {
       const r: any = await getProducts([REMOTE_PRODUCT_ID], "subs");
       const products: any[] = Array.isArray(r) ? r : (r?.products ?? []);
@@ -475,20 +499,37 @@ function RoomApp({ theme, onToggleTheme, lic, apple }: { theme: ThemeMode; onTog
       const offers = await loadRemoteOffers();
       const sel = plan === "yearly" ? offers.yearly : offers.monthly;
       if (!sel) { setError("That plan is not available right now."); setPaywallBusy(false); return; }
+      if (IS_HUAWEI) {
+        // The plugin answers only once Huawei's signed record is there.
+        await invoke("huawei_remote", { what: "buyRemote", productId: sel.productId });
+        if (await refreshEntitlement()) setShowPaywall(false);
+        else setError("Purchase was not completed.");
+        setPaywallBusy(false);
+        return;
+      }
       const result: any = await purchase(sel.productId, "subs", sel.offerToken ? { offerToken: sel.offerToken } : undefined);
       const token = result?.purchaseToken;
       if (token) { purchaseTokenRef.current = token; try { await acknowledgePurchase(token); } catch {} }
       const active = await refreshEntitlement();
       if (active || token) { setRemoteEntitled(true); setShowPaywall(false); }
       else setError("Purchase was not completed.");
-    } catch (err) { setError(String(err)); }
+    } catch (err) {
+      const s = String(err);
+      setError(/cancel/i.test(s) ? "Purchase canceled." : IS_HUAWEI ? STORE_UNREACHABLE : s);
+    }
     setPaywallBusy(false);
+  }
+
+  // Huawei's own page for this app's subscriptions (cancel, change plan).
+  function manageRemote() {
+    if (IS_HUAWEI) invoke("huawei_remote", { what: "manageRemote" }).catch(() => showToast("Can't open AppGallery's subscriptions"));
+    else openUrl(PLAY_MANAGE_SUB_URL).catch(() => {});
   }
 
   async function restorePurchase() {
     setPaywallBusy(true); setError("");
     const active = await refreshEntitlement();
-    if (active) { setShowPaywall(false); } else setError("No active subscription found for this Google account.");
+    if (active) { setShowPaywall(false); } else setError(`No active subscription found for this ${IS_HUAWEI ? "HUAWEI ID" : IS_ANDROID ? "Google account" : "Microsoft account"}.`);
     setPaywallBusy(false);
   }
 
@@ -677,6 +718,20 @@ function RoomApp({ theme, onToggleTheme, lic, apple }: { theme: ThemeMode; onTog
     finally { setBusy(""); }
   }
 
+  // What the relay checks before it opens a room: Google's purchase token,
+  // Huawei's signed record, or the Microsoft Store's key for this person.
+  async function hostProof(): Promise<{ purchaseToken?: string; proof?: unknown }> {
+    if (IS_HUAWEI) return { proof: huaweiProofRef.current };
+    if (isAndroidRef.current) return { purchaseToken: purchaseTokenRef.current };
+    if (platformRef.current !== "windows") return {};
+    try {
+      const r = await fetch(`${RELAY_URL.replace(/^wss/, "https")}/microsoft-ticket`, { cache: "no-store", signal: AbortSignal.timeout(6000) });
+      const { ticket } = await r.json();
+      if (!ticket) return {}; // the relay does not check Microsoft yet
+      return { proof: { store: "microsoft", key: await invoke<string>("microsoft_store_key", { ticket }) } };
+    } catch { return {}; }
+  }
+
   function chooseCreateMode(mode: RoomMode) {
     setError("");
     if (mode === "remote") {
@@ -689,9 +744,12 @@ function RoomApp({ theme, onToggleTheme, lic, apple }: { theme: ThemeMode; onTog
         setRoomInfo({ roomCode: "Connecting...", deviceName: myDeviceName, devices: [], port: 0, ip: "" });
         if (!remoteRoomReadyRef.current) {
           remoteRoomReadyRef.current = true;
-          // Relay verifies Android tokens; Windows is gated client-side, so it
-          // sends no token and the relay treats it like any non-android client.
-          connectRelay(`${RELAY_URL}/?create=1`, () => sendRelay("create_room", { client: platformRef.current || "desktop", purchaseToken: isAndroidRef.current ? purchaseTokenRef.current : undefined }));
+          connectRelay(`${RELAY_URL}/?create=1`, async () => {
+            const ws = wsRef.current;
+            const proof = await hostProof();
+            // Cancelled, or another room started, while the store answered.
+            if (wsRef.current === ws) sendRelay("create_room", { client: platformRef.current || "desktop", ...proof });
+          });
         }
       }
     } else {
@@ -1020,7 +1078,7 @@ function RoomApp({ theme, onToggleTheme, lic, apple }: { theme: ThemeMode; onTog
       <a className="link-feature" href="https://support.eeriegoesd.com/suggest-feature/sidewire" onClick={openExternal("https://support.eeriegoesd.com/suggest-feature/sidewire")}>Suggest Feature</a>
       <span className="sep">|</span>
       {IS_ANDROID && remoteEntitled && <>
-        <a className="link-report" href={PLAY_MANAGE_SUB_URL} onClick={openExternal(PLAY_MANAGE_SUB_URL)}>Manage Subscription</a>
+        <a className="link-report" href="#" onClick={e => { e.preventDefault(); manageRemote(); }}>Manage Subscription</a>
         <span className="sep">|</span>
       </>}
       <a className="link-report" href="https://eeriegoesd.com/privacy/sidewire/" onClick={openExternal("https://eeriegoesd.com/privacy/sidewire/")}>Privacy</a>
@@ -1108,11 +1166,12 @@ function RoomApp({ theme, onToggleTheme, lic, apple }: { theme: ThemeMode; onTog
     <main className={`lobby-center theme-${theme}`}>
       <div className="lobby-card">
         <div className="brand-title" style={{ justifyContent: "center" }}><Lock size={26} /><span>Remote rooms</span></div>
-        <p className="lobby-desc">Local rooms on the same Wi-Fi are always free. Hosting a room over the internet uses our relay - unlock Remote hosting:</p>
+        <p className="lobby-desc">Local rooms on the same Wi-Fi need no subscription. Hosting a room over the internet uses our relay - unlock Remote hosting:</p>
         <button className="lobby-btn lobby-btn-primary" onClick={() => subscribeRemote("monthly")} disabled={paywallBusy}><Lock size={18} /><span>{paywallBusy ? "Processing..." : paywallPrice ? `Monthly - ${paywallPrice}/month` : "Monthly"}</span></button>
         <button className="lobby-btn lobby-btn-primary" onClick={() => subscribeRemote("yearly")} disabled={paywallBusy}><Lock size={18} /><span>{paywallBusy ? "Processing..." : paywallYearlyPrice ? `Yearly - ${paywallYearlyPrice}/year` : "Yearly"}</span>{yearlyDiscountPct > 0 && <span className="save-badge">{yearlyDiscountPct}% off</span>}</button>
         <button className="lobby-btn" onClick={restorePurchase} disabled={paywallBusy}><span>Restore purchase</span></button>
         <button className="lobby-btn" onClick={() => { setShowPaywall(false); setError(""); }} disabled={paywallBusy}><X size={18} /><span>Not now</span></button>
+        <p className="create-hint" style={{ fontSize: 12, opacity: 0.6, marginTop: 10 }}>Renews automatically until you cancel. Cancel any time in {IS_HUAWEI ? "AppGallery" : IS_ANDROID ? "Google Play" : "your Microsoft account"}.</p>
         {error && <div className="error-line" style={{ marginTop: 12 }}>{error}</div>}
       </div>
     </main>
@@ -1150,13 +1209,13 @@ function RoomApp({ theme, onToggleTheme, lic, apple }: { theme: ThemeMode; onTog
           <label>Your Name (how others see you)</label>
           <input value={myDeviceName} onChange={e => setMyDeviceName(e.target.value)} placeholder="e.g. My PC" className="lobby-name-input" />
         </div>
-        <div className="room-mode-toggle">
+        {remoteOffered && <div className="room-mode-toggle">
           <button className={`lobby-btn mode-btn ${roomMode === "local" ? "lobby-btn-primary" : ""}`} onClick={() => chooseCreateMode("local")}><span className="mode-btn-main">Local</span><span className="mode-btn-sub">(same Wi-Fi)</span></button>
           <button className={`lobby-btn mode-btn ${roomMode === "remote" ? "lobby-btn-primary" : ""}`} onClick={() => chooseCreateMode("remote")}><span className="mode-btn-main">Remote</span><span className="mode-btn-sub">(anywhere)</span></button>
-        </div>
-        <div className="mode-caption-row">
+        </div>}
+        <div className="mode-caption-row" style={remoteOffered ? undefined : { gridTemplateColumns: "1fr" }}>
           <span>Files up to {LOCAL_MAX_LABEL}</span>
-          <span>Files up to {REMOTE_MAX_LABEL}</span>
+          {remoteOffered && <span>Files up to {REMOTE_MAX_LABEL}</span>}
         </div>
         {roomMode === "local" ? (
           <>

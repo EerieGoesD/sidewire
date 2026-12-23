@@ -10,9 +10,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, Send, X } from "lucide-react";
 
+// The AppGallery build (SIDEWIRE_STORE=huawei) says so before the page loads
+// (licensing.rs, mod huawei). The dev preview takes "huawei" in
+// localStorage sidewire_dev_store.
+let devStore = "";
+try { devStore = localStorage.getItem("sidewire_dev_store") || ""; } catch {}
+export const IS_HUAWEI = (window as any).__SW_STORE__ === "huawei" || (import.meta.env.DEV && devStore === "huawei");
+const STORE_NAME = IS_HUAWEI ? "AppGallery" : "Google Play";
+
 // 15, not 7: Google's closed test runs 14 days, and a 7-day trial would lock the
-// testers out halfway through it.
-const TRIAL_DAYS = 15; // MUST match TRIAL_MS in licensing.rs
+// testers out halfway through it. AppGallery has no such test: 7.
+const TRIAL_DAYS = IS_HUAWEI ? 7 : 15; // MUST match TRIAL_MS in licensing.rs
 const DAY_MS = 86400000;
 const APP_NAME = "SideWire";
 // What stops when the trial ends, in the user's words: exactly what the
@@ -26,11 +34,11 @@ const BENEFITS = [
 ];
 
 // The same strings are defined in licensing.rs; keep the two identical.
-const STORE_UNREACHABLE = "Can't connect to Google Play. Check your internet connection and try again.";
+export const STORE_UNREACHABLE = `Can't connect to ${STORE_NAME}. Check your internet connection and try again.`;
 const NOT_STORE_BUILD = "Purchases only work in the Google Play version of SideWire.";
 const TRIAL_ENDED = "Your free trial has ended. Buy SideWire to keep using it.";
 const CANCEL_NOTE = "Purchase canceled.";
-const PENDING_TEXT = "Your purchase is waiting for Google Play";
+const PENDING_TEXT = `Your purchase is waiting for ${STORE_NAME}`;
 
 // Shows the screens without Play, e.g. on Windows. In the console:
 //   localStorage.setItem("sidewire_dev_license", "start")   (or "trial",
@@ -50,7 +58,7 @@ function isUserCancel(e: unknown) { return /cancel/i.test(String(e || "")); }
 function friendlyStoreError(e: unknown) {
   const s = String(e || "").replace(/^Error:\s*/, "");
   if ([STORE_UNREACHABLE, NOT_STORE_BUILD, TRIAL_ENDED].includes(s)) return s;
-  if (/not ready|connect|network|unavailable|product not found/i.test(s)) return STORE_UNREACHABLE;
+  if (/not ready|connect|network|unavailable|product not found|HMS Core/i.test(s)) return STORE_UNREACHABLE;
   return "The purchase did not go through. Try again.";
 }
 
@@ -151,7 +159,7 @@ export function useLicense() {
       setSetupPhase(devLicense === "setup");
       setOwned(o);
       setTrialStartMs(devLicense === "trial" ? Date.now() - 2 * DAY_MS : devLicense === "expired" ? Date.now() - (TRIAL_DAYS + 1) * DAY_MS : 0);
-      setPrice(devLicense === "setup" ? "" : "€2.99");
+      setPrice(devLicense === "setup" ? "" : "€1.99");
       setKnown(true);
       launchOfferShown.current = true;
       setOfferOpen(!o);
@@ -209,7 +217,7 @@ export function useLicense() {
       const o = devLicense ? devLicense === "owned" : await invoke<boolean>("iap_restore");
       ownedRef.current = o;
       setOwned(o);
-      say(o ? "Purchase restored." : "No purchase found for this Google account.", true);
+      say(o ? "Purchase restored." : (IS_HUAWEI ? "No purchase found for this HUAWEI ID." : "No purchase found for this Google account."), true);
     } catch (e) {
       if (isUserCancel(e)) say(CANCEL_NOTE, true); else say(STORE_UNREACHABLE, false);
     }
@@ -283,7 +291,7 @@ export function LicenseOverlay({ lic }: { lic: License }) {
       <div className="lic-foot">
         <p className={`lic-msg${line?.note ? " note" : ""}`} aria-live="polite">{line?.text || ""}</p>
         <button type="button" className="lic-main" onClick={start ? lic.startTrial : lic.buyUnlock} disabled={busy}>{main}</button>
-        <p className="lic-fine">{start ? "Nothing is charged automatically." : "One payment through Google Play. No subscription."}</p>
+        <p className="lic-fine">{start ? "Nothing is charged automatically." : `One payment through ${STORE_NAME}. No subscription.`}</p>
         <button type="button" className="lic-link" onClick={lic.restoreUnlock} disabled={busy}>Restore Purchases</button>
       </div>
     </div>

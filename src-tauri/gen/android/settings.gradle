@@ -1,3 +1,9 @@
 include ':app'
 
 apply from: 'tauri.settings.gradle'
+
+// The AppGallery build (SIDEWIRE_STORE=huawei): HUAWEI IAP instead of
+// Google Play's purchase. The Google Play build leaves this module out.
+if (System.getenv('SIDEWIRE_STORE') == 'huawei') {
+    include ':huawei'
+}
