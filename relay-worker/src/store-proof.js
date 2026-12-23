@@ -95,8 +95,10 @@ export async function verifyMicrosoftProof(env, proof) {
   if (res.status >= 500 || res.status === 429) throw new Error(`Microsoft answered ${res.status}`);
   if (!res.ok) {
     const answer = await res.text();
-    // Our own ticket refused (its secret ran out): not the customer's fault.
-    if (/Authorization header is invalid/i.test(answer)) throw new Error("Microsoft refused the relay's own ticket");
+    // Microsoft names the "B2B key" when the customer's key is the bad one. A 401
+    // without it is our own ticket (its secret ran out): not the customer's fault.
+    // "The Authorization header is invalid" stands in both answers.
+    if ([401, 403].includes(res.status) && !/B2B key/i.test(answer)) throw new Error("Microsoft refused the relay's own ticket");
     console.error("Microsoft verify failed:", res.status, answer.slice(0, 300));
     return false;
   }
