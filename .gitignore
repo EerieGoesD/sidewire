@@ -33,3 +33,4 @@ src-tauri/gen/android/app/src/main/jniLibs/
 src-tauri/gen/android/huawei/src/main/assets/agconnect-services.json
 src-tauri/gen/android/huawei/src/main/AndroidManifest.xml
 src-tauri/gen/android/huawei/iap-public-key.txt
+src-tauri/gen/android/**/.kotlin/
