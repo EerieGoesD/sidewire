@@ -1,6 +1,6 @@
-// The two store checks behind Remote rooms that are not Google's: HUAWEI IAP
-// (the AppGallery build) and the Microsoft Store (the Windows build). Google
-// Play's is in index.js.
+// The store checks behind Remote rooms that are not Google's: HUAWEI IAP (the
+// AppGallery build), Amazon (Fire tablets) and the Microsoft Store (the Windows
+// build). Google Play's is in index.js.
 
 // ── AppGallery ──
 // The app sends Huawei's own signed record of the subscription. Only Huawei
@@ -36,6 +36,28 @@ export async function verifyHuaweiProof(publicKey, proof, now = Date.now()) {
     // what makes an old record stop working.
     return p.subIsvalid === true && Number(p.expirationDate) > now;
   } catch { return false; }
+}
+
+// ── Amazon Appstore ──
+// The app sends its receipt's id and Amazon's id for the person. The relay asks
+// Amazon's Receipt Verification Service about it with the developer account's
+// shared key (secret AMAZON_SHARED_KEY).
+const AMAZON_RVS_URL = "https://appstore-sdk.amazon.com/version/1.0/verifyReceiptId/developer";
+
+// An ended or refunded subscription has a cancel date in the past. A receipt
+// from Amazon's sandbox never passes at this address.
+export function runningOnAmazon(receipt, now = Date.now()) {
+  const ours = HUAWEI_PRODUCT_IDS.includes(receipt?.termSku) || HUAWEI_PRODUCT_IDS.includes(receipt?.productId);
+  return ours && receipt.productType === "SUBSCRIPTION" && (receipt.cancelDate == null || Number(receipt.cancelDate) > now);
+}
+
+// true / false is Amazon's answer. An error means Amazon did not answer.
+export async function verifyAmazonProof(sharedKey, proof) {
+  if (!sharedKey || typeof proof?.receiptId !== "string" || typeof proof?.userId !== "string") return false;
+  if (!proof.receiptId || !proof.userId || proof.receiptId.length > 1024 || proof.userId.length > 1024) return false;
+  const res = await fetch(`${AMAZON_RVS_URL}/${encodeURIComponent(sharedKey)}/user/${encodeURIComponent(proof.userId)}/receiptId/${encodeURIComponent(proof.receiptId)}`);
+  if (res.status >= 500 || res.status === 429 || res.status === 496) throw new Error(`Amazon answered ${res.status}`);
+  return res.ok && runningOnAmazon(await res.json());
 }
 
 // ── Microsoft Store ──

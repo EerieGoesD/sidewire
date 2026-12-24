@@ -6,6 +6,7 @@ compatibility_date = "2026-07-25"
 #   wrangler secret put GOOGLE_PLAY_SERVICE_ACCOUNT_JSON_B64
 #   wrangler secret put ADMIN_SECRET
 #   wrangler secret put HUAWEI_IAP_PUBLIC_KEY   (AppGallery Connect, the app's IAP public key)
+#   wrangler secret put AMAZON_SHARED_KEY   (Amazon developer console, Shared Key)
 #   wrangler secret put MS_TENANT_ID / MS_CLIENT_ID / MS_CLIENT_SECRET   (the Microsoft Store check)
 # REQUIRE_WINDOWS_PROOF = "1" (a var) turns away Windows versions that send no
 # Microsoft proof. Only once 0.1.15 or later is what everyone runs.

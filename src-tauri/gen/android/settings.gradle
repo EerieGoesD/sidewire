@@ -7,3 +7,8 @@ apply from: 'tauri.settings.gradle'
 if (System.getenv('SIDEWIRE_STORE') == 'huawei') {
     include ':huawei'
 }
+
+// The Amazon Appstore build (SIDEWIRE_STORE=amazon): Amazon's in-app purchase.
+if (System.getenv('SIDEWIRE_STORE') == 'amazon') {
+    include ':amazon'
+}

@@ -34,3 +34,6 @@ src-tauri/gen/android/huawei/src/main/assets/agconnect-services.json
 src-tauri/gen/android/huawei/src/main/AndroidManifest.xml
 src-tauri/gen/android/huawei/iap-public-key.txt
 src-tauri/gen/android/**/.kotlin/
+
+# The app's public key from Amazon's console, for the Amazon Appstore build.
+src-tauri/gen/android/amazon/src/main/assets/AppstoreAuthenticationKey.pem

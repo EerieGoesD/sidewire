@@ -1,6 +1,6 @@
 [package]
 name = "eerie-link"
-version = "0.1.15"
+version = "0.1.16"
 description = "Message and file transfer between your devices, local or end-to-end encrypted remote"
 authors = ["EERIE"]
 edition = "2021"

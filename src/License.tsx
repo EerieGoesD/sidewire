@@ -16,11 +16,13 @@ import { Check, Send, X } from "lucide-react";
 let devStore = "";
 try { devStore = localStorage.getItem("sidewire_dev_store") || ""; } catch {}
 export const IS_HUAWEI = (window as any).__SW_STORE__ === "huawei" || (import.meta.env.DEV && devStore === "huawei");
-const STORE_NAME = IS_HUAWEI ? "AppGallery" : "Google Play";
+// The Amazon Appstore build (Fire tablets), also 7 days.
+export const IS_AMAZON = (window as any).__SW_STORE__ === "amazon" || (import.meta.env.DEV && devStore === "amazon");
+const STORE_NAME = IS_HUAWEI ? "AppGallery" : IS_AMAZON ? "the Amazon Appstore" : "Google Play";
 
 // 15, not 7: Google's closed test runs 14 days, and a 7-day trial would lock the
 // testers out halfway through it. AppGallery has no such test: 7.
-const TRIAL_DAYS = IS_HUAWEI ? 7 : 15; // MUST match TRIAL_MS in licensing.rs
+const TRIAL_DAYS = IS_HUAWEI || IS_AMAZON ? 7 : 15; // MUST match TRIAL_MS in licensing.rs
 const DAY_MS = 86400000;
 const APP_NAME = "SideWire";
 // What stops when the trial ends, in the user's words: exactly what the
@@ -217,7 +219,7 @@ export function useLicense() {
       const o = devLicense ? devLicense === "owned" : await invoke<boolean>("iap_restore");
       ownedRef.current = o;
       setOwned(o);
-      say(o ? "Purchase restored." : (IS_HUAWEI ? "No purchase found for this HUAWEI ID." : "No purchase found for this Google account."), true);
+      say(o ? "Purchase restored." : (IS_HUAWEI ? "No purchase found for this HUAWEI ID." : IS_AMAZON ? "No purchase found for this Amazon account." : "No purchase found for this Google account."), true);
     } catch (e) {
       if (isUserCancel(e)) say(CANCEL_NOTE, true); else say(STORE_UNREACHABLE, false);
     }

@@ -35,7 +35,7 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { platform } from "@tauri-apps/plugin-os";
 import { getProducts, getProductStatus, purchase, acknowledgePurchase, restorePurchases } from "@choochmeque/tauri-plugin-iap-api";
-import { LicenseOverlay, useLicense, useAppleLicense, AppleBuyPage, AppleTrialBar, AppleLicenseAlert, SideWireMark, IS_MAC, IS_HUAWEI, STORE_UNREACHABLE, APPLE_STORE_UNREACHABLE } from "./License";
+import { LicenseOverlay, useLicense, useAppleLicense, AppleBuyPage, AppleTrialBar, AppleLicenseAlert, SideWireMark, IS_MAC, IS_HUAWEI, IS_AMAZON, STORE_UNREACHABLE, APPLE_STORE_UNREACHABLE } from "./License";
 import type { License, AppleLicense } from "./License";
 import "./App.css";
 
@@ -131,6 +131,8 @@ const MAC_YEARLY_ID = "com.eeriegoesd.sidewire.remote.yearly";
 // AppGallery Connect: the same two IDs, also in HuaweiIapPlugin.kt and the relay.
 const HUAWEI_MONTHLY_ID = "com.eeriegoesd.sidewire.remote.monthly";
 const HUAWEI_YEARLY_ID = "com.eeriegoesd.sidewire.remote.yearly";
+// The Amazon Appstore build uses the same two IDs and the same calls to Rust.
+const OTHER_STORE = IS_HUAWEI || IS_AMAZON;
 // Apple's standard licence (Terms of Use), linked on the Mac subscription page.
 const APPLE_EULA_URL = "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/";
 const PRIVACY_URL = "https://eeriegoesd.com/privacy/sidewire/";
@@ -333,12 +335,13 @@ function RoomApp({ theme, onToggleTheme, lic, apple }: { theme: ThemeMode; onTog
   const isMacRef = useRef(false);
   const gatedPlatformRef = useRef(false); // android, windows or macos -> Remote needs a sub
   const purchaseTokenRef = useRef<string>("");
-  // AppGallery: Huawei's signed record of the subscription. The relay checks it.
-  const huaweiProofRef = useRef<{ store: "huawei"; data: string; signature: string; algorithm: string } | null>(null);
+  // AppGallery: Huawei's signed record of the subscription. Amazon: the receipt
+  // the relay asks Amazon about. The relay checks either.
+  const storeProofRef = useRef<{ store: "huawei"; data: string; signature: string; algorithm: string } | { store: "amazon"; receiptId: string; userId: string } | null>(null);
   // AppGallery sells the Remote plans only once Huawei has approved them. Until
   // it answers with a plan (or one is owned), Remote hosting is not shown;
   // joining a Remote room works all the same.
-  const [remoteOffered, setRemoteOffered] = useState(!IS_HUAWEI);
+  const [remoteOffered, setRemoteOffered] = useState(!OTHER_STORE);
   const [remoteEntitled, setRemoteEntitled] = useState(false);
   const [showPaywall, setShowPaywall] = useState(false);
   const [paywallPrice, setPaywallPrice] = useState("");
@@ -351,12 +354,13 @@ function RoomApp({ theme, onToggleTheme, lic, apple }: { theme: ThemeMode; onTog
 
   const refreshEntitlement = useCallback(async () => {
     try {
-      if (IS_HUAWEI) {
-        const r = await invoke<{ owned: boolean; data?: string; signature?: string; algorithm?: string }>("huawei_remote", { what: "remoteOwned" });
-        huaweiProofRef.current = r.owned && r.data && r.signature ? { store: "huawei", data: r.data, signature: r.signature, algorithm: r.algorithm || "" } : null;
-        setRemoteEntitled(!!huaweiProofRef.current);
-        if (huaweiProofRef.current) setRemoteOffered(true);
-        return !!huaweiProofRef.current;
+      if (OTHER_STORE) {
+        const r = await invoke<{ owned: boolean; data?: string; signature?: string; algorithm?: string; receiptId?: string; userId?: string }>("store_remote", { what: "remoteOwned" });
+        if (IS_AMAZON) storeProofRef.current = r.owned && r.receiptId && r.userId ? { store: "amazon", receiptId: r.receiptId, userId: r.userId } : null;
+        else storeProofRef.current = r.owned && r.data && r.signature ? { store: "huawei", data: r.data, signature: r.signature, algorithm: r.algorithm || "" } : null;
+        setRemoteEntitled(!!storeProofRef.current);
+        if (storeProofRef.current) setRemoteOffered(true);
+        return !!storeProofRef.current;
       }
       // Android: one subscription covers both plans (by product id).
       // Windows: check both add-ons by their Store ID. macOS: both subscriptions.
@@ -381,7 +385,7 @@ function RoomApp({ theme, onToggleTheme, lic, apple }: { theme: ThemeMode; onTog
       isAndroidRef.current = p === "android";
       isMacRef.current = p === "macos";
       gatedPlatformRef.current = p === "android" || p === "windows" || p === "macos";
-      if (IS_HUAWEI) loadRemoteOffers().then(o => { if (o.monthly || o.yearly) setRemoteOffered(true); }).catch(() => {});
+      if (OTHER_STORE) loadRemoteOffers().then(o => { if (o.monthly || o.yearly) setRemoteOffered(true); }).catch(() => {});
       if (gatedPlatformRef.current) await refreshEntitlement();
       else setRemoteEntitled(true); // Linux: Remote is free
     })();
@@ -395,8 +399,8 @@ function RoomApp({ theme, onToggleTheme, lic, apple }: { theme: ThemeMode; onTog
     yearly: { productId: string; offerToken?: string; price: string; micros: number } | null;
   }> {
     // AppGallery: a plan it does not sell (yet) is left out.
-    if (IS_HUAWEI) {
-      const r = await invoke<Record<"monthly" | "yearly", { price: string; micros: number } | undefined>>("huawei_remote", { what: "remoteProducts" });
+    if (OTHER_STORE) {
+      const r = await invoke<Record<"monthly" | "yearly", { price: string; micros: number } | undefined>>("store_remote", { what: "remoteProducts" });
       const plan = (p: { price: string; micros: number } | undefined, productId: string) => p ? { productId, price: p.price || "", micros: Number(p.micros || 0) } : null;
       return { monthly: plan(r.monthly, HUAWEI_MONTHLY_ID), yearly: plan(r.yearly, HUAWEI_YEARLY_ID) };
     }
@@ -499,9 +503,9 @@ function RoomApp({ theme, onToggleTheme, lic, apple }: { theme: ThemeMode; onTog
       const offers = await loadRemoteOffers();
       const sel = plan === "yearly" ? offers.yearly : offers.monthly;
       if (!sel) { setError("That plan is not available right now."); setPaywallBusy(false); return; }
-      if (IS_HUAWEI) {
+      if (OTHER_STORE) {
         // The plugin answers only once Huawei's signed record is there.
-        await invoke("huawei_remote", { what: "buyRemote", productId: sel.productId });
+        await invoke("store_remote", { what: "buyRemote", productId: sel.productId });
         if (await refreshEntitlement()) setShowPaywall(false);
         else setError("Purchase was not completed.");
         setPaywallBusy(false);
@@ -515,21 +519,21 @@ function RoomApp({ theme, onToggleTheme, lic, apple }: { theme: ThemeMode; onTog
       else setError("Purchase was not completed.");
     } catch (err) {
       const s = String(err);
-      setError(/cancel/i.test(s) ? "Purchase canceled." : IS_HUAWEI ? STORE_UNREACHABLE : s);
+      setError(/cancel/i.test(s) ? "Purchase canceled." : OTHER_STORE ? STORE_UNREACHABLE : s);
     }
     setPaywallBusy(false);
   }
 
   // Huawei's own page for this app's subscriptions (cancel, change plan).
   function manageRemote() {
-    if (IS_HUAWEI) invoke("huawei_remote", { what: "manageRemote" }).catch(() => showToast("Can't open AppGallery's subscriptions"));
+    if (OTHER_STORE) invoke("store_remote", { what: "manageRemote" }).catch(() => showToast(`Can't open ${IS_AMAZON ? "Amazon" : "AppGallery"}'s subscriptions`));
     else openUrl(PLAY_MANAGE_SUB_URL).catch(() => {});
   }
 
   async function restorePurchase() {
     setPaywallBusy(true); setError("");
     const active = await refreshEntitlement();
-    if (active) { setShowPaywall(false); } else setError(`No active subscription found for this ${IS_HUAWEI ? "HUAWEI ID" : IS_ANDROID ? "Google account" : "Microsoft account"}.`);
+    if (active) { setShowPaywall(false); } else setError(`No active subscription found for this ${IS_HUAWEI ? "HUAWEI ID" : IS_AMAZON ? "Amazon account" : IS_ANDROID ? "Google account" : "Microsoft account"}.`);
     setPaywallBusy(false);
   }
 
@@ -721,7 +725,7 @@ function RoomApp({ theme, onToggleTheme, lic, apple }: { theme: ThemeMode; onTog
   // What the relay checks before it opens a room: Google's purchase token,
   // Huawei's signed record, or the Microsoft Store's key for this person.
   async function hostProof(): Promise<{ purchaseToken?: string; proof?: unknown }> {
-    if (IS_HUAWEI) return { proof: huaweiProofRef.current };
+    if (OTHER_STORE) return { proof: storeProofRef.current };
     if (isAndroidRef.current) return { purchaseToken: purchaseTokenRef.current };
     if (platformRef.current !== "windows") return {};
     try {
@@ -1171,7 +1175,7 @@ function RoomApp({ theme, onToggleTheme, lic, apple }: { theme: ThemeMode; onTog
         <button className="lobby-btn lobby-btn-primary" onClick={() => subscribeRemote("yearly")} disabled={paywallBusy}><Lock size={18} /><span>{paywallBusy ? "Processing..." : paywallYearlyPrice ? `Yearly - ${paywallYearlyPrice}/year` : "Yearly"}</span>{yearlyDiscountPct > 0 && <span className="save-badge">{yearlyDiscountPct}% off</span>}</button>
         <button className="lobby-btn" onClick={restorePurchase} disabled={paywallBusy}><span>Restore purchase</span></button>
         <button className="lobby-btn" onClick={() => { setShowPaywall(false); setError(""); }} disabled={paywallBusy}><X size={18} /><span>Not now</span></button>
-        <p className="create-hint" style={{ fontSize: 12, opacity: 0.6, marginTop: 10 }}>Renews automatically until you cancel. Cancel any time in {IS_HUAWEI ? "AppGallery" : IS_ANDROID ? "Google Play" : "your Microsoft account"}.</p>
+        <p className="create-hint" style={{ fontSize: 12, opacity: 0.6, marginTop: 10 }}>Renews automatically until you cancel. Cancel any time in {IS_HUAWEI ? "AppGallery" : IS_AMAZON ? "your Amazon account" : IS_ANDROID ? "Google Play" : "your Microsoft account"}.</p>
         {error && <div className="error-line" style={{ marginTop: 12 }}>{error}</div>}
       </div>
     </main>

@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { microsoftReady, microsoftTicket, verifyHuaweiProof, verifyMicrosoftProof } from "./store-proof.js";
+import { microsoftReady, microsoftTicket, verifyAmazonProof, verifyHuaweiProof, verifyMicrosoftProof } from "./store-proof.js";
 
 // SideWire relay on Cloudflare: the Cloudflare version of relay/server.js.
 // Each Remote room is its own Durable Object, which holds the room's sockets
@@ -141,7 +141,8 @@ async function verifyPlayToken(env, purchaseToken) {
 }
 
 // May this client host a Remote room?
-//   Android     Google Play's word, or Huawei's signed record (AppGallery).
+//   Android     Google Play's word, Huawei's signed record (AppGallery), or
+//               Amazon's word (Fire tablets).
 //   Windows     Microsoft's word, once the relay has its Microsoft key. A
 //               version from before that sends no proof and is let through
 //               until REQUIRE_WINDOWS_PROOF is "1".
@@ -149,6 +150,7 @@ async function verifyPlayToken(env, purchaseToken) {
 async function mayHost(env, msg) {
   if (msg.client === "android") {
     if (msg.proof?.store === "huawei") return verifyHuaweiProof(env.HUAWEI_IAP_PUBLIC_KEY, msg.proof);
+    if (msg.proof?.store === "amazon") return verifyAmazonProof(env.AMAZON_SHARED_KEY, msg.proof);
     return verifyPlayToken(env, msg.purchaseToken);
   }
   if (msg.client === "windows" && microsoftReady(env)) {
